@@ -18,6 +18,7 @@ export interface PlatformSchool {
   status_changed_at: string | null;
   status_changed_by: string | null;
   trial_ends_at: string | null;
+  paid_until: string | null;
   student_limit: number | null;
   created_at: string;
   staff_count: number;
@@ -31,6 +32,14 @@ export interface PlatformStaff {
   email: string | null;
   school_id: string | null;
   roles: string[];
+}
+
+export interface PlatformOverviewMetrics {
+  active_schools: number;
+  trial_schools: number;
+  suspended_schools: number;
+  payments_received_this_month: number;
+  renewal_attention: number;
 }
 
 const UUID = /^[0-9a-f-]{36}$/i;
@@ -56,12 +65,13 @@ export const getPlatformOverview = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const admin = await adminFor(context as never);
-    const [schoolsRes, profilesRes, rolesRes, studentsRes, conductsRes] = await Promise.all([
+    const [schoolsRes, profilesRes, rolesRes, studentsRes, conductsRes, paymentsRes] = await Promise.all([
       admin.from("schools").select("*").order("created_at"),
       admin.from("profiles").select("id, full_name, email, school_id").order("full_name"),
       admin.from("user_roles").select("user_id, role"),
       admin.from("students").select("school_id"),
       admin.from("conduct_logs").select("school_id, created_at").order("created_at", { ascending: false }),
+      admin.from("school_payments").select("amount, payment_date"),
     ]);
     const err = missingSetup(schoolsRes.error ?? profilesRes.error ?? studentsRes.error);
     if (err) throw err;
@@ -92,8 +102,38 @@ export const getPlatformOverview = createServerFn({ method: "GET" })
       staff_count: staff.filter((p) => p.school_id === s.id && !p.roles.includes("system_admin")).length,
       student_count: count(studentsRes.data ?? [], s.id),
       last_activity: lastActivity.get(s.id) ?? null,
+      paid_until: s.paid_until ?? s.trial_ends_at ?? null,
     }));
-    return { schools, staff };
+
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const paymentsReceived = (paymentsRes.error ? [] : paymentsRes.data ?? [])
+      .filter((p) => {
+        const date = new Date(`${p.payment_date}T00:00:00`);
+        return date >= monthStart && date < monthEnd;
+      })
+      .reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const in14Days = new Date(today);
+    in14Days.setDate(in14Days.getDate() + 14);
+    const renewalAttention = schools.filter((s) => {
+      const paidUntil = s.paid_until;
+      if (!paidUntil) return false;
+      const date = new Date(`${paidUntil}T00:00:00`);
+      return date <= in14Days;
+    }).length;
+
+    const metrics: PlatformOverviewMetrics = {
+      active_schools: schools.filter((s) => s.status === "active").length,
+      trial_schools: schools.filter((s) => s.plan === "trial").length,
+      suspended_schools: schools.filter((s) => s.status === "suspended").length,
+      payments_received_this_month: paymentsReceived,
+      renewal_attention: renewalAttention,
+    };
+    return { schools, staff, metrics };
   });
 
 export const getSchoolDetails = createServerFn({ method: "GET" })
@@ -174,17 +214,22 @@ export const getSchoolDetails = createServerFn({ method: "GET" })
 
 export const createSchool = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: { name: string; plan: Plan; trial_ends_at: string | null; student_limit: number | null }) => {
+  .inputValidator((d: { name: string; plan: Plan; trial_ends_at: string | null; paid_until?: string | null; student_limit: number | null }) => {
     const name = String(d.name ?? "").trim();
     if (name.length < 2 || name.length > 120) throw new Error("School name must be 2–120 characters.");
     if (!PLANS.includes(d.plan)) throw new Error("Unknown plan.");
-    return { name, plan: d.plan, trial_ends_at: d.trial_ends_at || null, student_limit: d.student_limit ?? null };
+    return { name, plan: d.plan, trial_ends_at: d.trial_ends_at || null, paid_until: d.paid_until || d.trial_ends_at || null, student_limit: d.student_limit ?? null };
   })
   .handler(async ({ data, context }) => {
     const admin = await adminFor(context as never);
-    const { data: row, error } = await admin.from("schools").insert(data).select("id, name").single();
-    const err = missingSetup(error);
+    let insertResult = await admin.from("schools").insert(data).select("id, name").single();
+    if (insertResult.error && ("paid_until" in data) && (insertResult.error.code === "42703" || insertResult.error.code === "PGRST204")) {
+      const { paid_until: _paidUntil, ...compatible } = data;
+      insertResult = await admin.from("schools").insert(compatible).select("id, name").single();
+    }
+    const err = missingSetup(insertResult.error);
     if (err) throw err;
+    const row = insertResult.data;
     await admin.from("audit_logs").insert({
       user_id: (context as { userId: string }).userId,
       action: "CREATE_SCHOOL",
@@ -199,7 +244,7 @@ export const createSchool = createServerFn({ method: "POST" })
 export const updateSchool = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
-    (d: { id: string; name?: string; plan?: Plan; status?: SchoolStatus; trial_ends_at?: string | null; student_limit?: number | null }) => {
+    (d: { id: string; name?: string; plan?: Plan; status?: SchoolStatus; trial_ends_at?: string | null; paid_until?: string | null; student_limit?: number | null }) => {
       if (!UUID.test(d.id)) throw new Error("Invalid school ID.");
       if (d.plan && !PLANS.includes(d.plan)) throw new Error("Unknown plan.");
       if (d.status && !SCHOOL_STATUSES.includes(d.status)) throw new Error("Unknown status.");
@@ -209,8 +254,12 @@ export const updateSchool = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = await adminFor(context as never);
     const { id, ...patch } = data;
-    const { error } = await admin.from("schools").update(patch).eq("id", id);
-    const err = missingSetup(error);
+    let updateResult = await admin.from("schools").update(patch).eq("id", id);
+    if (updateResult.error && ("paid_until" in patch) && (updateResult.error.code === "42703" || updateResult.error.code === "PGRST204")) {
+      const { paid_until: _paidUntil, ...compatible } = patch;
+      updateResult = await admin.from("schools").update(compatible).eq("id", id);
+    }
+    const err = missingSetup(updateResult.error);
     if (err) throw err;
     await admin.from("audit_logs").insert({
       user_id: (context as { userId: string }).userId,

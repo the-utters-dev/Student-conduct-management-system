@@ -13,393 +13,825 @@ import {
   YAxis,
 } from "recharts";
 import { DashboardShell } from "@/components/DashboardShell";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
-import { STANDING_CLASS, STANDING_LABEL, standingOf } from "@/hooks/useConductStandings";
-import { useSchoolSettings } from "@/hooks/useSchoolSettings";
+import { db } from "@/lib/evidence";
 import { useAuth } from "@/hooks/useAuth";
-import { scopeToSchool } from "@/lib/tenant";
+import { useSchoolSettings } from "@/hooks/useSchoolSettings";
 
 export const Route = createFileRoute("/_authenticated/reports")({
-  head: () => ({
-    meta: [
-      { title: "Reports — SCDMS" },
-      { name: "description", content: "Conduct trends, category breakdowns, and term reports." },
-      { property: "og:title", content: "Reports — SCDMS" },
-      { property: "og:description", content: "Conduct trends, category breakdowns, and term reports." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-    ],
-  }),
   component: ReportsPage,
 });
 
-interface Balance {
-  student_id: string | null;
-  full_name: string | null;
-  admission_no: string | null;
-  class_name: string | null;
-  parent_phone: string | null;
-  current_marks: number | null;
-  starting_marks: number | null;
-  marks_deducted: number | null;
-  marks_restored: number | null;
-  entries_count: number | null;
-  term_id: string | null;
-  term_name: string | null;
+interface AcademicYear {
+  id: string;
+  name: string;
+  start_date: string;
+  end_date: string;
+  is_current: boolean;
 }
-interface Log {
+
+interface AcademicTerm {
+  id: string;
+  name: string;
+  academic_year_id: string | null;
+  start_date: string;
+  end_date: string;
+  starting_marks: number;
+  is_active: boolean;
+}
+
+interface StudentRow {
+  id: string;
+  full_name: string;
+  admission_no: string;
+  class_name: string | null;
+  class_level: string | null;
+  stream: string | null;
+  house: string | null;
+  parent_phone: string | null;
+  is_active: boolean;
+}
+
+interface LogRow {
   id: string;
   student_id: string;
+  term_id: string | null;
   entry_type: string;
   marks: number;
+  merit_points: number | null;
   reason: string | null;
   occurred_on: string;
   offenses_catalog: { title: string; category: string } | null;
   good_deed_categories: { name: string } | null;
 }
 
-function weekStart(d: string) {
-  const dt = new Date(d + "T00:00:00");
-  const day = (dt.getDay() + 6) % 7;
-  dt.setDate(dt.getDate() - day);
-  return dt.toISOString().slice(0, 10);
+interface StudentResult {
+  student: StudentRow;
+  starting: number;
+  deductions: number;
+  restorations: number;
+  goodDeeds: number;
+  finalMark: number;
+  offenceCount: number;
 }
 
-function csvCell(v: unknown) {
-  const s = v == null ? "" : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+interface ClassResult {
+  className: string;
+  level: string;
+  stream: string;
+  studentCount: number;
+  average: number;
+  deductionsPerStudent: number;
+  warningPercent: number;
+  criticalPercent: number;
+  goodDeedsPerStudent: number;
+  previousAverage: number | null;
+  trend: number | null;
+  students: StudentResult[];
+}
+
+const panel = "rounded-3xl border border-glass-line bg-glass p-5 shadow-panel backdrop-blur-2xl";
+
+function csvCell(value: unknown) {
+  const text = value == null ? "" : String(value);
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function downloadCsv(filename: string, header: string[], rows: unknown[][]) {
+  const csv = [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function weekStart(date: string) {
+  const value = new Date(`${date}T00:00:00`);
+  const mondayOffset = (value.getDay() + 6) % 7;
+  value.setDate(value.getDate() - mondayOffset);
+  return value.toISOString().slice(0, 10);
+}
+
+function classLevel(className: string | null, fallback: string | null) {
+  const source = className ?? fallback ?? "";
+  return source.match(/^(N\d+|P\d+|S\d+|TVET|[A-Z]+\d+)/i)?.[0]?.toUpperCase() ?? "Other";
+}
+
+function classStream(className: string | null, stream: string | null) {
+  if (stream) return stream;
+  const match = className?.match(/[A-Z]$/i);
+  return match?.[0]?.toUpperCase() ?? "No stream";
 }
 
 function ReportsPage() {
-  const [historyFor, setHistoryFor] = useState<Balance | null>(null);
-  const { data: school } = useSchoolSettings();
-  const { schoolId, can, loading: authLoading } = useAuth();
-  const criticalThreshold = school?.critical_threshold ?? 20;
-  const warningThreshold = school?.warning_threshold ?? 30;
-  // The permission check returns below every hook: on a full page load the role is not known
-  // on the first render, and returning before the hooks crashed the page (React error 310).
+  const { schoolId, can, loading: authLoading, school } = useAuth();
+  const { data: settings } = useSchoolSettings();
   const allowed = can("view_reports");
+  const maxMarks = settings?.max_conduct_marks ?? 40;
+  const warningThreshold = settings?.warning_threshold ?? 30;
+  const criticalThreshold = settings?.critical_threshold ?? 20;
 
-  const balancesQ = useQuery({
-    queryKey: ["student-balances", schoolId],
+  const [tab, setTab] = useState<"overview" | "classes" | "goodDeeds">("overview");
+  const [periodMode, setPeriodMode] = useState<"term" | "date">("term");
+  const [academicYearId, setAcademicYearId] = useState("");
+  const [termId, setTermId] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [level, setLevel] = useState("");
+  const [stream, setStream] = useState("");
+  const [selectedClass, setSelectedClass] = useState<string | null>(null);
+
+  const yearsQ = useQuery({
+    queryKey: ["report-years", schoolId],
     enabled: allowed,
-    queryFn: async (): Promise<Balance[]> => {
-      const { data, error } = await scopeToSchool(supabase.from("student_conduct_balances").select("*"), schoolId);
+    queryFn: async () => {
+      let query = (db.from("academic_years") as any).select("id,name,start_date,end_date,is_current").order("start_date");
+      if (schoolId) query = query.eq("school_id", schoolId);
+      const { data, error } = await query;
       if (error) throw error;
-      return data as Balance[];
+      return (data ?? []) as AcademicYear[];
     },
   });
-  const termId = balancesQ.data?.[0]?.term_id ?? null;
-  const termName = balancesQ.data?.[0]?.term_name ?? "Current term";
+
+  const termsQ = useQuery({
+    queryKey: ["report-terms", schoolId],
+    enabled: allowed,
+    queryFn: async () => {
+      let query = (db
+        .from("academic_terms")
+        .select("id,name,academic_year_id,start_date,end_date,starting_marks,is_active")
+        .order("start_date") as any);
+      if (schoolId) query = query.eq("school_id", schoolId);
+      const { data, error } = await query;
+      if (error) throw error;
+      return (data ?? []) as AcademicTerm[];
+    },
+  });
+
+  const studentsQ = useQuery({
+    queryKey: ["report-students", schoolId],
+    enabled: allowed,
+    queryFn: async () => {
+      let query = supabase
+        .from("students")
+        .select("id,full_name,admission_no,class_name,class_level,stream,house,parent_phone,is_active")
+        .eq("is_active", true);
+      if (schoolId) query = query.eq("school_id", schoolId);
+      const { data, error } = await query;
+      if (error) throw error;
+      return (data ?? []) as StudentRow[];
+    },
+  });
+
+  const years = yearsQ.data ?? [];
+  const terms = termsQ.data ?? [];
+  const students = studentsQ.data ?? [];
+
+  const currentTerm = useMemo(
+    () => terms.find((term) => term.id === termId) ?? terms.find((term) => term.is_active) ?? terms[0] ?? null,
+    [terms, termId],
+  );
+
+  const effectiveYearId = academicYearId || currentTerm?.academic_year_id || "";
+  const filteredTerms = useMemo(
+    () => effectiveYearId ? terms.filter((term) => term.academic_year_id === effectiveYearId) : terms,
+    [terms, effectiveYearId],
+  );
+  const effectiveTermId = periodMode === "term" ? termId || currentTerm?.id || "" : "";
+  const effectiveTerm = terms.find((term) => term.id === effectiveTermId) ?? null;
+  const effectiveFrom = periodMode === "term" ? effectiveTerm?.start_date ?? "" : from;
+  const effectiveTo = periodMode === "term" ? effectiveTerm?.end_date ?? "" : to;
 
   const logsQ = useQuery({
-    queryKey: ["term-logs", termId, schoolId],
-    enabled: allowed && !!termId,
-    queryFn: async (): Promise<Log[]> => {
-      const { data, error } = await supabase
+    queryKey: ["report-logs", schoolId, effectiveTermId, effectiveFrom, effectiveTo],
+    enabled: allowed && ((periodMode === "term" && !!effectiveTermId) || (periodMode === "date" && !!effectiveFrom && !!effectiveTo)),
+    queryFn: async () => {
+      let query = supabase
         .from("conduct_logs")
-        .select("id, student_id, entry_type, marks, reason, occurred_on, offenses_catalog(title, category), good_deed_categories(name)")
-        .eq("term_id", termId!)
-        .order("occurred_on", { ascending: false });
+        .select("id,student_id,term_id,entry_type,marks,merit_points,reason,occurred_on,offenses_catalog(title,category),good_deed_categories(name)")
+        .order("occurred_on");
+      if (schoolId) query = query.eq("school_id", schoolId);
+      if (effectiveTermId) query = query.eq("term_id", effectiveTermId);
+      if (effectiveFrom) query = query.gte("occurred_on", effectiveFrom);
+      if (effectiveTo) query = query.lte("occurred_on", effectiveTo);
+      const { data, error } = await query;
       if (error) throw error;
-      return data as unknown as Log[];
+      return (data ?? []) as unknown as LogRow[];
     },
   });
 
-  const balances = balancesQ.data ?? [];
+  const previousTerm = useMemo(() => {
+    if (!effectiveTerm) return null;
+    return [...terms]
+      .filter((term) => term.start_date < effectiveTerm.start_date)
+      .sort((a, b) => b.start_date.localeCompare(a.start_date))[0] ?? null;
+  }, [terms, effectiveTerm]);
+
+  const previousLogsQ = useQuery({
+    queryKey: ["report-prev-logs", schoolId, previousTerm?.id],
+    enabled: allowed && periodMode === "term" && !!previousTerm,
+    queryFn: async () => {
+      let query = supabase
+        .from("conduct_logs")
+        .select("id,student_id,term_id,entry_type,marks,merit_points,reason,occurred_on,offenses_catalog(title,category),good_deed_categories(name)")
+        .eq("term_id", previousTerm!.id);
+      if (schoolId) query = query.eq("school_id", schoolId);
+      const { data, error } = await query;
+      if (error) throw error;
+      return (data ?? []) as unknown as LogRow[];
+    },
+  });
+
   const logs = logsQ.data ?? [];
+  const previousLogs = previousLogsQ.data ?? [];
+
+  const levelOptions = useMemo(
+    () => [...new Set(students.map((student) => classLevel(student.class_name, student.class_level)).filter(Boolean))].sort(),
+    [students],
+  );
+  const streamOptions = useMemo(
+    () => [...new Set(students.map((student) => classStream(student.class_name, student.stream)).filter(Boolean))].sort(),
+    [students],
+  );
+
+  const baseStudents = useMemo(
+    () => students.filter((student) => {
+      if (level && classLevel(student.class_name, student.class_level) !== level) return false;
+      if (stream && classStream(student.class_name, student.stream) !== stream) return false;
+      return true;
+    }),
+    [students, level, stream],
+  );
+
+  const studentResults = useMemo<StudentResult[]>(() => {
+    const starting = effectiveTerm?.starting_marks ?? maxMarks;
+    return baseStudents.map((student) => {
+      const studentLogs = logs.filter((log) => log.student_id === student.id);
+      const deductions = studentLogs.filter((log) => log.entry_type === "deduction").reduce((sum, log) => sum + (log.marks || 0), 0);
+      const restorations = studentLogs.filter((log) => log.entry_type === "restoration").reduce((sum, log) => sum + (log.marks || 0), 0);
+      const goodDeeds = studentLogs.filter((log) => log.entry_type === "good_deed").length;
+      const offenceCount = studentLogs.filter((log) => log.entry_type === "deduction").length;
+      return {
+        student,
+        starting,
+        deductions,
+        restorations,
+        goodDeeds,
+        finalMark: Math.max(0, Math.min(starting, starting - deductions + restorations)),
+        offenceCount,
+      };
+    });
+  }, [baseStudents, logs, effectiveTerm, maxMarks]);
+
+  const classResults = useMemo<ClassResult[]>(() => {
+    const map = new Map<string, StudentResult[]>();
+    studentResults.forEach((result) => {
+      const className = result.student.class_name?.trim() || "Unassigned";
+      map.set(className, [...(map.get(className) ?? []), result]);
+    });
+    const previousStarting = previousTerm?.starting_marks ?? maxMarks;
+    return [...map.entries()].map(([className, classStudents]) => {
+      const classIds = new Set(classStudents.map((item) => item.student.id));
+      const previousResults = baseStudents
+        .filter((student) => classIds.has(student.id))
+        .map((student) => {
+          const rows = previousLogs.filter((log) => log.student_id === student.id);
+          const deducted = rows.filter((log) => log.entry_type === "deduction").reduce((sum, log) => sum + (log.marks || 0), 0);
+          const restored = rows.filter((log) => log.entry_type === "restoration").reduce((sum, log) => sum + (log.marks || 0), 0);
+          return Math.max(0, Math.min(previousStarting, previousStarting - deducted + restored));
+        });
+      const previousAverage = previousResults.length
+        ? previousResults.reduce((sum, mark) => sum + mark, 0) / previousResults.length
+        : null;
+      const average = classStudents.length
+        ? classStudents.reduce((sum, item) => sum + item.finalMark, 0) / classStudents.length
+        : 0;
+      const deductionMarks = classStudents.reduce((sum, item) => sum + item.deductions, 0);
+      const goodDeeds = classStudents.reduce((sum, item) => sum + item.goodDeeds, 0);
+      return {
+        className,
+        level: classLevel(classStudents[0]?.student.class_name ?? null, classStudents[0]?.student.class_level ?? null),
+        stream: classStream(classStudents[0]?.student.class_name ?? null, classStudents[0]?.student.stream ?? null),
+        studentCount: classStudents.length,
+        average,
+        deductionsPerStudent: classStudents.length ? deductionMarks / classStudents.length : 0,
+        warningPercent: classStudents.length
+          ? classStudents.filter((item) => item.finalMark > criticalThreshold && item.finalMark <= warningThreshold).length / classStudents.length * 100
+          : 0,
+        criticalPercent: classStudents.length
+          ? classStudents.filter((item) => item.finalMark <= criticalThreshold).length / classStudents.length * 100
+          : 0,
+        goodDeedsPerStudent: classStudents.length ? goodDeeds / classStudents.length : 0,
+        previousAverage,
+        trend: previousAverage == null ? null : average - previousAverage,
+        students: classStudents,
+      };
+    }).sort((a, b) => b.average - a.average);
+  }, [studentResults, baseStudents, previousLogs, previousTerm, maxMarks, criticalThreshold, warningThreshold]);
 
   const stats = useMemo(() => {
-    const avg = balances.length
-      ? balances.reduce((s, b) => s + (b.current_marks ?? 0), 0) / balances.length
+    const average = studentResults.length
+      ? studentResults.reduce((sum, item) => sum + item.finalMark, 0) / studentResults.length
       : 0;
-    const deducted = balances.reduce((s, b) => s + (b.marks_deducted ?? 0), 0);
-    const restored = balances.reduce((s, b) => s + (b.marks_restored ?? 0), 0);
-    const incidents = logs.filter((l) => l.entry_type === "deduction").length;
-    const critical = balances
-      .filter((b) => (b.current_marks ?? 0) <= criticalThreshold)
-      .sort((a, b) => (a.current_marks ?? 0) - (b.current_marks ?? 0));
-    return { avg, deducted, restored, incidents, critical };
-  }, [balances, logs, criticalThreshold]);
+    const deductions = logs.filter((log) => log.entry_type === "deduction").reduce((sum, log) => sum + (log.marks || 0), 0);
+    const restorations = logs.filter((log) => log.entry_type === "restoration").reduce((sum, log) => sum + (log.marks || 0), 0);
+    const incidents = logs.filter((log) => log.entry_type === "deduction").length;
+    const critical = studentResults.filter((item) => item.finalMark <= criticalThreshold);
+    return { average, deductions, restorations, incidents, critical };
+  }, [studentResults, logs, criticalThreshold]);
 
-  const offensesByStudent = useMemo(() => {
-    const m = new Map<string, number>();
-    logs.forEach((l) => l.entry_type === "deduction" && m.set(l.student_id, (m.get(l.student_id) ?? 0) + 1));
-    return m;
+  const categoryData = useMemo(() => {
+    const offenceMap = new Map<string, number>();
+    const goodMap = new Map<string, number>();
+    logs.forEach((log) => {
+      if (log.entry_type === "deduction") {
+        const name = log.offenses_catalog?.category ?? "Other";
+        offenceMap.set(name, (offenceMap.get(name) ?? 0) + 1);
+      }
+      if (log.entry_type === "good_deed") {
+        const name = log.good_deed_categories?.name ?? "General";
+        goodMap.set(name, (goodMap.get(name) ?? 0) + 1);
+      }
+    });
+    return {
+      offences: [...offenceMap].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+      goodDeeds: [...goodMap].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+    };
   }, [logs]);
 
-  const byCategory = useMemo(() => {
-    const m = new Map<string, number>();
-    logs
-      .filter((l) => l.entry_type === "deduction")
-      .forEach((l) => {
-        const k = l.offenses_catalog?.category ?? "Other";
-        m.set(k, (m.get(k) ?? 0) + 1);
-      });
-    return [...m.entries()].map(([category, count]) => ({ category, count })).sort((a, b) => b.count - a.count);
-  }, [logs]);
+  const goodDeedsByClass = useMemo(() => {
+    const map = new Map<string, number>();
+    studentResults.forEach((item) => {
+      const className = item.student.class_name?.trim() || "Unassigned";
+      map.set(className, (map.get(className) ?? 0) + item.goodDeeds);
+    });
+    return [...map].map(([className, count]) => ({ className, count })).sort((a, b) => b.count - a.count);
+  }, [studentResults]);
 
   const weekly = useMemo(() => {
-    const m = new Map<string, { deductions: number; restorations: number }>();
-    logs.forEach((l) => {
-      const w = weekStart(l.occurred_on);
-      const e = m.get(w) ?? { deductions: 0, restorations: 0 };
-      if (l.entry_type === "deduction") e.deductions++;
-      else e.restorations++;
-      m.set(w, e);
+    const map = new Map<string, { deductions: number; restorations: number }>();
+    logs.forEach((log) => {
+      const key = weekStart(log.occurred_on);
+      const row = map.get(key) ?? { deductions: 0, restorations: 0 };
+      if (log.entry_type === "deduction") row.deductions++;
+      if (log.entry_type === "restoration") row.restorations++;
+      map.set(key, row);
     });
-    return [...m.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([week, v]) => ({
-        week: new Date(week).toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
-        ...v,
-      }));
+    return [...map].sort(([a], [b]) => a.localeCompare(b)).map(([week, value]) => ({
+      week: new Date(`${week}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
+      ...value,
+    }));
   }, [logs]);
 
-  function exportCsv() {
-    const header = ["Student Name", "Code", "Class", "Starting Marks", "Marks Deducted", "Marks Restored", "Current Balance", "Total Offenses", "Parent Contact", "Status"];
-    const rows = balances.map((b) => [
-      b.full_name, b.admission_no, b.class_name, b.starting_marks, b.marks_deducted, b.marks_restored,
-      b.current_marks, offensesByStudent.get(b.student_id ?? "") ?? 0, b.parent_phone,
-      (b.current_marks ?? 0) <= criticalThreshold ? "Critical" : "OK",
-    ]);
-    const csv = [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `scdms-conduct-report-${termName.replace(/\s+/g, "-").toLowerCase()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  function exportOverviewCsv() {
+    downloadCsv(
+      `conduct-report-${effectiveTerm?.name ?? "custom"}.csv`,
+      ["Student", "Admission No", "Class", "Starting", "Deducted", "Restored", "Good Deeds", "Final Mark", "Standing"],
+      studentResults.map((item) => [
+        item.student.full_name,
+        item.student.admission_no,
+        item.student.class_name ?? "",
+        item.starting,
+        item.deductions,
+        item.restorations,
+        item.goodDeeds,
+        item.finalMark,
+        item.finalMark <= criticalThreshold ? "Critical" : item.finalMark <= warningThreshold ? "Warning" : "Good",
+      ]),
+    );
   }
 
-  const history = logs.filter((l) => l.student_id === historyFor?.student_id);
-  const loading = balancesQ.isPending || (!!termId && logsQ.isPending);
-  const panel = "rounded-3xl border border-glass-line bg-glass p-6 shadow-panel backdrop-blur-2xl";
+  function exportClassCsv(classResult: ClassResult) {
+    downloadCsv(
+      `${classResult.className}-conduct-report.csv`,
+      ["Student", "Admission No", "Deducted", "Restored", "Good Deeds", "Final Mark", "Out Of"],
+      classResult.students.map((item) => [
+        item.student.full_name,
+        item.student.admission_no,
+        item.deductions,
+        item.restorations,
+        item.goodDeeds,
+        item.finalMark,
+        item.starting,
+      ]),
+    );
+  }
+
+  function printReport() {
+    window.print();
+  }
 
   if (!allowed) {
     return (
       <DashboardShell greeting="Reports" dateLine="Conduct trends and analytics">
         <div className={panel}>
-          <div className="py-12 text-center">
-            {authLoading ? (
-              <p className="text-sm text-soft">Loading…</p>
-            ) : (
-              <>
-                <h3 className="font-display text-lg font-bold text-ink">Access not permitted</h3>
-                <p className="mt-2 text-sm text-soft">
-                  Your role does not have permission to view reports. Contact your School Director to adjust permissions.
-                </p>
-              </>
-            )}
-          </div>
+          <h3 className="font-display text-lg font-bold text-ink">Access not permitted</h3>
+          <p className="mt-2 text-sm text-soft">
+            {authLoading ? "Loading…" : "Your role does not have permission to view reports."}
+          </p>
         </div>
       </DashboardShell>
     );
   }
 
+  const periodLabel = periodMode === "term"
+    ? effectiveTerm?.name ?? "Select a term"
+    : effectiveFrom && effectiveTo ? `${effectiveFrom} to ${effectiveTo}` : "Select date range";
+  const bestClass = classResults[0] ?? null;
+  const needsAttention = [...classResults].sort((a, b) => a.average - b.average)[0] ?? null;
+  const selectedClassResult = classResults.find((item) => item.className === selectedClass) ?? null;
+
   return (
-    <DashboardShell greeting="Reports" dateLine={`${termName} · Conduct analytics`}>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <DashboardShell greeting="Reports" dateLine={`${periodLabel} · Conduct analytics`}>
+      <style>{`
+        @media print {
+          nav, aside, .no-print { display: none !important; }
+          body { background: white !important; }
+          [role="dialog"] { position: static !important; background: white !important; padding: 0 !important; overflow: visible !important; }
+          .print-shell { width: 100%; }
+          .print-card { break-inside: avoid; border: 1px solid #ddd !important; box-shadow: none !important; }
+        }
+      `}</style>
+      <div className="no-print mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-2xl font-bold text-ink">Term conduct report</h2>
-          <p className="text-sm text-soft">Live figures across all active students.</p>
+          <h2 className="font-display text-2xl font-bold text-ink">Conduct reports</h2>
+          <p className="text-sm text-soft">{periodLabel}</p>
         </div>
-        <button
-          onClick={exportCsv}
-          disabled={!balances.length}
-          className="rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-on-brand shadow-brand-glow disabled:opacity-50"
-        >
-          Export Report (CSV)
+        <button onClick={exportOverviewCsv} disabled={!studentResults.length} className="rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-on-brand disabled:opacity-50">
+          Export filtered CSV
         </button>
       </div>
 
-      {balancesQ.error && <p className="mb-4 text-sm text-danger">Could not load report data.</p>}
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Average conduct score" value={loading ? "…" : `${stats.avg.toFixed(1)}/${school?.max_conduct_marks ?? 40}`} />
-        <Stat label="Incidents this term" value={loading ? "…" : String(stats.incidents)} />
-        <Stat label="Deducted vs restored" value={loading ? "…" : `${stats.deducted} / ${stats.restored}`} />
-        <Stat label="Critical alerts (≤20)" value={loading ? "…" : String(stats.critical.length)} danger />
+      <div className="no-print mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+        <select value={academicYearId} onChange={(e) => { setAcademicYearId(e.target.value); setTermId(""); }} className="rounded-xl border border-hairline bg-glass px-3 py-2 text-sm text-ink">
+          <option value="">All academic years</option>
+          {years.map((year) => <option key={year.id} value={year.id}>{year.name}</option>)}
+        </select>
+        <select value={periodMode} onChange={(e) => setPeriodMode(e.target.value as "term" | "date")} className="rounded-xl border border-hairline bg-glass px-3 py-2 text-sm text-ink">
+          <option value="term">Academic term</option>
+          <option value="date">Custom date range</option>
+        </select>
+        {periodMode === "term" ? (
+          <select value={effectiveTermId} onChange={(e) => setTermId(e.target.value)} className="rounded-xl border border-hairline bg-glass px-3 py-2 text-sm text-ink">
+            <option value="">Select term</option>
+            {filteredTerms.map((term) => <option key={term.id} value={term.id}>{term.name}</option>)}
+          </select>
+        ) : (
+          <>
+            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="rounded-xl border border-hairline bg-glass px-3 py-2 text-sm text-ink" />
+            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="rounded-xl border border-hairline bg-glass px-3 py-2 text-sm text-ink" />
+          </>
+        )}
+        <select value={level} onChange={(e) => setLevel(e.target.value)} className="rounded-xl border border-hairline bg-glass px-3 py-2 text-sm text-ink">
+          <option value="">All levels</option>
+          {levelOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <select value={stream} onChange={(e) => setStream(e.target.value)} className="rounded-xl border border-hairline bg-glass px-3 py-2 text-sm text-ink">
+          <option value="">All streams</option>
+          {streamOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
       </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <div className={panel}>
-          <h3 className="font-display text-lg font-bold text-ink">Offenses by category</h3>
-          <div className="mt-4 h-64">
-            {byCategory.length ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={byCategory} layout="vertical" margin={{ left: 20 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-hairline)" horizontal={false} />
-                  <XAxis type="number" allowDecimals={false} fontSize={12} />
-                  <YAxis type="category" dataKey="category" width={110} fontSize={12} />
-                  <Tooltip />
-                  <Bar dataKey="count" name="Incidents" fill="var(--color-brand)" radius={[0, 8, 8, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <Empty />
-            )}
+      <div className="no-print mb-5 flex flex-wrap gap-2">
+        {([
+          ["overview", "Overview"],
+          ["classes", "Classes"],
+          ["goodDeeds", "Good deeds"],
+        ] as const).map(([key, label]) => (
+          <button key={key} onClick={() => setTab(key)} className={tab === key ? "rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-on-brand" : "rounded-xl border border-hairline px-4 py-2 text-sm font-semibold text-soft"}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "overview" && (
+        <div className="print-shell space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <ReportStat label="Average conduct score" value={`${stats.average.toFixed(1)}/${maxMarks}`} />
+            <ReportStat label="Deductions" value={`${stats.deductions}`} />
+            <ReportStat label="Restorations" value={`${stats.restorations}`} />
+            <ReportStat label="Critical students" value={`${stats.critical.length}`} danger />
+          </div>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className={`${panel} print-card`}>
+              <h3 className="font-display text-lg font-bold text-ink">Offences by category</h3>
+              <div className="mt-4 h-64">
+                {categoryData.offences.length ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={categoryData.offences} layout="vertical" margin={{ left: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                      <XAxis type="number" allowDecimals={false} />
+                      <YAxis type="category" dataKey="name" width={110} />
+                      <Tooltip />
+                      <Bar dataKey="count" fill="var(--color-brand)" radius={[0, 8, 8, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                ) : <Empty />}
+              </div>
+            </div>
+            <div className={`${panel} print-card`}>
+              <h3 className="font-display text-lg font-bold text-ink">Weekly conduct trend</h3>
+              <div className="mt-4 h-64">
+                {weekly.length ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={weekly}>
+                      <CartesianGrid strokeDasharray="3 3" />
+                      <XAxis dataKey="week" />
+                      <YAxis allowDecimals={false} />
+                      <Tooltip />
+                      <Line type="monotone" dataKey="deductions" stroke="var(--color-brand)" strokeWidth={2.5} />
+                      <Line type="monotone" dataKey="restorations" stroke="var(--color-accent)" strokeWidth={2.5} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : <Empty />}
+              </div>
+            </div>
           </div>
         </div>
-        <div className={panel}>
-          <h3 className="font-display text-lg font-bold text-ink">Weekly incident trend</h3>
-          <div className="mt-4 h-64">
-            {weekly.length ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={weekly}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-hairline)" />
-                  <XAxis dataKey="week" fontSize={12} />
-                  <YAxis allowDecimals={false} fontSize={12} />
-                  <Tooltip />
-                  <Line type="monotone" dataKey="deductions" name="Deductions" stroke="var(--color-brand)" strokeWidth={2.5} />
-                  <Line type="monotone" dataKey="restorations" name="Restorations" stroke="var(--color-accent)" strokeWidth={2.5} />
-                </LineChart>
-              </ResponsiveContainer>
-            ) : (
-              <Empty />
-            )}
+      )}
+
+      {tab === "classes" && (
+        <div className="print-shell space-y-6">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="font-display text-xl font-bold text-ink">Class conduct ranking</h3>
+            <button onClick={printReport} className="no-print rounded-xl border border-hairline px-4 py-2 text-sm font-semibold text-ink">Print / Save as PDF</button>
           </div>
-        </div>
-      </div>
-
-      <div className={`${panel} mt-6 overflow-x-auto`}>
-        <h3 className="font-display text-lg font-bold text-ink">Critical discipline alerts</h3>
-        <p className="text-sm text-soft">Students at or below {criticalThreshold} marks.</p>
-        <table className="mt-4 w-full min-w-[720px] text-left text-sm">
-          <thead className="text-xs uppercase tracking-wide text-faint">
-            <tr>
-              <th className="py-2">Student name</th><th>Code</th><th>Class</th><th>Current balance</th>
-              <th>Total offenses</th><th>Parent contact</th><th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {stats.critical.map((b) => (
-              <tr key={b.student_id} className="border-t border-hairline">
-                <td className="py-3 font-semibold text-ink">{b.full_name}</td>
-                <td className="text-soft">{b.admission_no}</td>
-                <td className="text-soft">{b.class_name}</td>
-                <td>
-                  <span className="rounded-full bg-danger px-2.5 py-1 text-xs font-bold text-on-brand">
-                    {b.current_marks}/{b.starting_marks ?? (school?.max_conduct_marks ?? 40)}
-                  </span>
-                </td>
-                <td className="text-ink">{offensesByStudent.get(b.student_id ?? "") ?? 0}</td>
-                <td className="text-soft">{b.parent_phone ?? "—"}</td>
-                <td className="text-right">
-                  <button
-                    onClick={() => setHistoryFor(b)}
-                    className="rounded-lg border border-glass-line bg-glass-bright px-3 py-1.5 text-xs font-semibold text-ink"
-                  >
-                    View history
-                  </button>
-                </td>
-              </tr>
-            ))}
-            {!loading && !stats.critical.length && (
-              <tr><td colSpan={7} className="py-6 text-center text-soft">No students are at or below {criticalThreshold} marks.</td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      <div className={`${panel} mt-6 overflow-x-auto`}>
-        <h3 className="font-display text-lg font-bold text-ink">Conduct &amp; discipline breakdown</h3>
-        <p className="text-sm text-soft">
-          Every active student's deductions, restorations, warnings, and current standing this term.
-        </p>
-        <table className="mt-4 w-full min-w-[820px] text-left text-sm">
-          <thead className="text-xs uppercase tracking-wide text-faint">
-            <tr>
-              <th className="py-2">Student name</th><th>Class</th><th>Marks deducted</th>
-              <th>Marks restored</th><th>Warnings</th><th>Current balance</th><th>Standing</th>
-            </tr>
-          </thead>
-          <tbody>
-            {[...balances]
-              .sort((a, b) => (a.current_marks ?? 0) - (b.current_marks ?? 0))
-              .map((b) => {
-                const standing = standingOf(b.current_marks ?? 0, criticalThreshold, warningThreshold);
-                return (
-                  <tr key={b.student_id} className="border-t border-hairline">
-                    <td className="py-3 font-semibold text-ink">{b.full_name}</td>
-                    <td className="text-soft">{b.class_name ?? "—"}</td>
-                    <td className="text-danger">−{b.marks_deducted ?? 0}</td>
-                    <td className="text-ok">+{b.marks_restored ?? 0}</td>
-                    <td className="text-ink">{offensesByStudent.get(b.student_id ?? "") ?? 0}</td>
-                    <td className="font-semibold text-ink">
-                      {b.current_marks}/{b.starting_marks ?? (school?.max_conduct_marks ?? 40)}
-                    </td>
+          <div className="print-card mb-4 flex items-center gap-4 border-b border-hairline pb-4">
+            {settings?.logo_url && <img src={settings.logo_url} alt="" className="h-14 w-14 object-contain" />}
+            <div>
+              <p className="font-bold text-ink">{settings?.school_name ?? school?.name ?? "School"}</p>
+              <p className="text-sm text-soft">{periodLabel} · Printed {new Date().toLocaleDateString("en-GB")}</p>
+            </div>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className={`${panel} print-card`}>
+              <p className="text-xs font-semibold uppercase tracking-wider text-faint">Best behaved class</p>
+              <p className="mt-2 text-xl font-bold text-ok">{bestClass?.className ?? "—"}</p>
+              <p className="text-sm text-soft">{bestClass ? `${bestClass.average.toFixed(1)} average score` : "No class data"}</p>
+            </div>
+            <div className={`${panel} print-card`}>
+              <p className="text-xs font-semibold uppercase tracking-wider text-faint">Needs attention</p>
+              <p className="mt-2 text-xl font-bold text-danger">{needsAttention?.className ?? "—"}</p>
+              <p className="text-sm text-soft">{needsAttention ? `${needsAttention.criticalPercent.toFixed(0)}% critical students` : "No class data"}</p>
+            </div>
+          </div>
+          <div className={`${panel} print-card overflow-x-auto`}>
+            <table className="w-full min-w-[900px] text-left text-sm">
+              <thead className="text-xs uppercase tracking-wide text-faint">
+                <tr>
+                  <th className="py-2">Rank</th><th>Class</th><th>Average score</th><th>Deductions/student</th>
+                  <th>Warning</th><th>Critical</th><th>Good deeds/student</th><th>Trend</th>
+                </tr>
+              </thead>
+              <tbody>
+                {classResults.map((item, index) => (
+                  <tr key={item.className} className="border-t border-hairline">
+                    <td className="py-3 font-bold text-ink">{index + 1}</td>
                     <td>
-                      <span className={`rounded-lg px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.08em] ${STANDING_CLASS[standing]}`}>
-                        {STANDING_LABEL[standing]}
-                      </span>
+                      <button onClick={() => setSelectedClass(item.className)} className="no-print font-semibold text-brand underline">{item.className}</button>
+                      <span className="hidden print:inline font-semibold text-ink">{item.className}</span>
+                    </td>
+                    <td className="text-ink">{item.average.toFixed(1)}</td>
+                    <td className="text-ink">{item.deductionsPerStudent.toFixed(2)}</td>
+                    <td className="text-warn">{item.warningPercent.toFixed(0)}%</td>
+                    <td className="text-danger">{item.criticalPercent.toFixed(0)}%</td>
+                    <td className="text-ok">{item.goodDeedsPerStudent.toFixed(2)}</td>
+                    <td className={item.trend == null ? "text-soft" : item.trend >= 0 ? "font-bold text-ok" : "font-bold text-danger"}>
+                      {item.trend == null ? "—" : `${item.trend >= 0 ? "↑" : "↓"} ${Math.abs(item.trend).toFixed(1)}`}
                     </td>
                   </tr>
-                );
-              })}
-            {!loading && !balances.length && (
-              <tr><td colSpan={7} className="py-6 text-center text-soft">No student records found.</td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+                ))}
+                {!classResults.length && <tr><td colSpan={8} className="py-8 text-center text-soft">No class data for this period.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <ComparisonPanel title="Streams within a level" rows={comparisonByLevel(classResults)} />
+            <ComparisonPanel title="Level comparison" rows={comparisonByLevel(classResults, true)} />
+          </div>
+        </div>
+      )}
 
-      <Dialog open={!!historyFor} onOpenChange={(o) => !o && setHistoryFor(null)}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{historyFor?.full_name} — conduct history</DialogTitle>
-          </DialogHeader>
-          <ul className="max-h-96 space-y-2 overflow-y-auto">
-            {history.map((l) => (
-              <li key={l.id} className="flex items-start justify-between gap-3 rounded-xl border border-hairline p-3 text-sm">
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-ink">
-                    {l.entry_type === "good_deed"
-                      ? l.good_deed_categories?.name ?? l.reason ?? "Good deed"
-                      : l.offenses_catalog?.title ?? l.reason ?? "Entry"}
-                  </p>
-                  <p className="text-xs text-soft">
-                    {new Date(l.occurred_on).toLocaleDateString("en-GB")}
-                    {l.reason && (l.offenses_catalog || l.good_deed_categories) ? ` · ${l.reason}` : ""}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {l.entry_type === "good_deed" ? (
-                    <>
-                      <span className="font-bold text-ok">★</span>
-                      <a
-                        href={`/certificate/${l.id}`}
-                        className="rounded-lg bg-brand px-2 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-on-brand hover:bg-brand/90"
-                      >
-                        Certificate
-                      </a>
-                    </>
-                  ) : (
-                    <span className={`font-bold ${l.entry_type === "deduction" ? "text-danger" : "text-ok"}`}>
-                      {l.entry_type === "deduction" ? "−" : "+"}{l.marks}
-                    </span>
-                  )}
-                </div>
-              </li>
-            ))}
-            {!history.length && <li className="text-sm text-soft">No entries this term.</li>}
-          </ul>
-        </DialogContent>
-      </Dialog>
+      {tab === "goodDeeds" && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <div className={`${panel} print-card`}>
+            <h3 className="font-display text-lg font-bold text-ink">Good deeds by category</h3>
+            <div className="mt-4 h-72">
+              {categoryData.goodDeeds.length ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={categoryData.goodDeeds} layout="vertical" margin={{ left: 20 }}>
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                    <XAxis type="number" allowDecimals={false} />
+                    <YAxis type="category" dataKey="name" width={120} />
+                    <Tooltip />
+                    <Bar dataKey="count" fill="var(--color-accent)" radius={[0, 8, 8, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : <Empty />}
+            </div>
+          </div>
+          <div className={`${panel} print-card overflow-x-auto`}>
+            <h3 className="font-display text-lg font-bold text-ink">Good deeds by class</h3>
+            <table className="mt-4 w-full text-left text-sm">
+              <thead className="text-xs uppercase tracking-wide text-faint"><tr><th className="py-2">Class</th><th>Count</th></tr></thead>
+              <tbody>
+                {goodDeedsByClass.map((item) => (
+                  <tr key={item.className} className="border-t border-hairline"><td className="py-3 font-semibold text-ink">{item.className}</td><td className="text-ok">{item.count}</td></tr>
+                ))}
+                {!goodDeedsByClass.length && <tr><td colSpan={2} className="py-8 text-center text-soft">No good deeds in this period.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {selectedClassResult && (
+        <ClassReportDialog
+          open
+          onClose={() => setSelectedClass(null)}
+          classResult={selectedClassResult}
+          periodLabel={periodLabel}
+          settingsName={settings?.school_name ?? school?.name ?? "School"}
+          logoUrl={settings?.logo_url ?? null}
+          logs={logs}
+          criticalThreshold={criticalThreshold}
+          warningThreshold={warningThreshold}
+          printReport={printReport}
+          exportCsv={() => exportClassCsv(selectedClassResult)}
+        />
+      )}
     </DashboardShell>
   );
 }
 
-function Stat({ label, value, danger }: { label: string; value: string; danger?: boolean }) {
+function ReportStat({ label, value, danger = false }: { label: string; value: string; danger?: boolean }) {
   return (
-    <div className="rounded-3xl border border-glass-line bg-glass p-5 shadow-panel backdrop-blur-2xl">
-      <p className="text-xs font-semibold uppercase tracking-wide text-faint">{label}</p>
-      <p className={`mt-2 font-display text-3xl font-bold ${danger ? "text-danger" : "text-ink"}`}>{value}</p>
+    <div className={`${panel} print-card`}>
+      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-faint">{label}</p>
+      <p className={`mt-2 text-2xl font-bold ${danger ? "text-danger" : "text-ink"}`}>{value}</p>
     </div>
   );
 }
 
 function Empty() {
-  return <div className="flex h-full items-center justify-center text-sm text-soft">No entries yet this term.</div>;
+  return <div className="grid h-full place-items-center text-sm text-soft">No data for this period.</div>;
+}
+
+function comparisonByLevel(results: ClassResult[], byLevel = false) {
+  const map = new Map<string, ClassResult[]>();
+  results.forEach((item) => {
+    const key = byLevel ? item.level : `${item.level} · ${item.stream}`;
+    map.set(key, [...(map.get(key) ?? []), item]);
+  });
+  return [...map.entries()].map(([name, rows]) => ({
+    name,
+    average: rows.reduce((sum, row) => sum + row.average, 0) / rows.length,
+  })).sort((a, b) => b.average - a.average);
+}
+
+function ComparisonPanel({ title, rows }: { title: string; rows: { name: string; average: number }[] }) {
+  return (
+    <div className={`${panel} print-card`}>
+      <h3 className="font-display text-lg font-bold text-ink">{title}</h3>
+      <div className="mt-4 h-64">
+        {rows.length ? (
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={rows}>
+              <CartesianGrid strokeDasharray="3 3" />
+              <XAxis dataKey="name" />
+              <YAxis />
+              <Tooltip />
+              <Bar dataKey="average" name="Average" fill="var(--color-brand)" radius={[8, 8, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        ) : <Empty />}
+      </div>
+    </div>
+  );
+}
+
+function ClassReportDialog({
+  open,
+  onClose,
+  classResult,
+  periodLabel,
+  settingsName,
+  logoUrl,
+  logs,
+  criticalThreshold,
+  warningThreshold,
+  printReport,
+  exportCsv,
+}: {
+  open: boolean;
+  onClose: () => void;
+  classResult: ClassResult;
+  periodLabel: string;
+  settingsName: string;
+  logoUrl: string | null;
+  logs: LogRow[];
+  criticalThreshold: number;
+  warningThreshold: number;
+  printReport: () => void;
+  exportCsv: () => void;
+}) {
+  const studentIds = new Set(classResult.students.map((item) => item.student.id));
+  const classLogs = logs.filter((log) => studentIds.has(log.student_id));
+  const offenceMap = new Map<string, number>();
+  const goodMap = new Map<string, number>();
+  classLogs.forEach((log) => {
+    if (log.entry_type === "deduction") {
+      const name = log.offenses_catalog?.title ?? log.reason ?? "Other";
+      offenceMap.set(name, (offenceMap.get(name) ?? 0) + 1);
+    }
+    if (log.entry_type === "good_deed") {
+      const name = log.good_deed_categories?.name ?? log.reason ?? "General";
+      goodMap.set(name, (goodMap.get(name) ?? 0) + 1);
+    }
+  });
+  const topOffences = [...offenceMap].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 5);
+  const topGoodDeeds = [...goodMap].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 5);
+  const worst = [...classResult.students].sort((a, b) => a.finalMark - b.finalMark).slice(0, 5);
+  const mostImproved = [...classResult.students].sort((a, b) => (b.restorations - b.deductions) - (a.restorations - a.deductions)).slice(0, 5);
+  const weeklyMap = new Map<string, number>();
+  classLogs.forEach((log) => {
+    if (log.entry_type !== "deduction") return;
+    const week = weekStart(log.occurred_on);
+    weeklyMap.set(week, (weeklyMap.get(week) ?? 0) + log.marks);
+  });
+  const chartData = [...weeklyMap].sort(([a], [b]) => a.localeCompare(b)).map(([week, marks]) => ({
+    week: new Date(`${week}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
+    marks,
+  }));
+
+  return (
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/50 p-3" role="dialog" aria-modal="true">
+      <div className="mx-auto max-w-6xl rounded-3xl bg-white p-5 text-slate-900 shadow-2xl print-shell">
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            {logoUrl && <img src={logoUrl} alt="" className="h-14 w-14 object-contain" />}
+            <div>
+              <h2 className="text-xl font-bold">{settingsName} · {classResult.className}</h2>
+              <p className="text-sm text-slate-600">{periodLabel} · {new Date().toLocaleDateString("en-GB")}</p>
+            </div>
+          </div>
+          <div className="no-print flex gap-2">
+            <button onClick={exportCsv} className="rounded-xl border px-3 py-2 text-sm">Export report card CSV</button>
+            <button onClick={printReport} className="rounded-xl bg-blue-600 px-3 py-2 text-sm font-semibold text-white">Print / Save as PDF</button>
+            <button onClick={onClose} className="rounded-xl border px-3 py-2 text-sm">Close</button>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] text-left text-sm">
+            <thead><tr className="border-b"><th className="py-2">Student</th><th>Admission No</th><th>Final mark</th><th>Deductions</th><th>Good deeds</th><th>Standing</th></tr></thead>
+            <tbody>
+              {[...classResult.students].sort((a, b) => b.finalMark - a.finalMark).map((item) => (
+                <tr key={item.student.id} className="border-b">
+                  <td className="py-2 font-semibold">{item.student.full_name}</td>
+                  <td>{item.student.admission_no}</td>
+                  <td>{item.finalMark}/{item.starting}</td>
+                  <td>{item.deductions}</td>
+                  <td>{item.goodDeeds}</td>
+                  <td>{item.finalMark <= criticalThreshold ? "Critical" : item.finalMark <= warningThreshold ? "Warning" : "Good"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="mt-5 grid gap-4 md:grid-cols-2">
+          <MiniList title="Top offences" rows={topOffences} />
+          <MiniList title="Good deeds" rows={topGoodDeeds} />
+          <MiniList title="Worst students" rows={worst.map((item) => ({ name: item.student.full_name, count: item.finalMark }))} />
+          <MiniList title="Most improved" rows={mostImproved.map((item) => ({ name: item.student.full_name, count: item.restorations - item.deductions }))} />
+        </div>
+        <div className="mt-5 h-64">
+          {chartData.length ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={chartData}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="week" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Line type="monotone" dataKey="marks" name="Deducted marks" stroke="#ef4444" strokeWidth={2.5} />
+              </LineChart>
+            </ResponsiveContainer>
+          ) : <Empty />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MiniList({ title, rows }: { title: string; rows: { name: string; count: number }[] }) {
+  return (
+    <div className="rounded-xl border p-4">
+      <h3 className="font-bold">{title}</h3>
+      <div className="mt-2 space-y-1 text-sm">
+        {rows.map((row) => <p key={row.name} className="flex justify-between gap-3"><span>{row.name}</span><strong>{row.count}</strong></p>)}
+        {!rows.length && <p className="text-slate-500">No data.</p>}
+      </div>
+    </div>
+  );
 }

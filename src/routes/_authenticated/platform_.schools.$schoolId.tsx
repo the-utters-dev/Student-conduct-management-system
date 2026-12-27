@@ -166,6 +166,10 @@ function OverviewTab({
             <p className="mt-1 text-sm text-ink">{formatDate(school.trial_ends_at)}</p>
           </div>
           <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-faint">Paid until</p>
+            <p className="mt-1 text-sm text-ink">{formatDate(school.paid_until ?? school.trial_ends_at)}</p>
+          </div>
+          <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-faint">Student limit</p>
             <p className="mt-1 text-sm text-ink">
               {school.student_count} / {school.student_limit ?? "unlimited"}

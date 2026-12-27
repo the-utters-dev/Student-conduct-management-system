@@ -95,6 +95,8 @@ function PlatformPage() {
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [tempPasswordDialog, setTempPasswordDialog] = useState<{ password: string; userName: string } | null>(null);
   const [staffFilter, setStaffFilter] = useState("");
+  const [staffSchoolFilter, setStaffSchoolFilter] = useState("");
+  const [staffSearch, setStaffSearch] = useState("");
   const [expandedSchools, setExpandedSchools] = useState<Set<string>>(new Set());
 
   const q = useQuery({ queryKey: ["platform"], queryFn: () => overviewFn(), enabled: isPlatformAdmin });
@@ -121,6 +123,7 @@ function PlatformPage() {
 
   const schools = q.data?.schools ?? [];
   const staff = q.data?.staff ?? [];
+  const metrics = q.data?.metrics;
 
   const formatDate = (d: string | null) => {
     if (!d) return "—";
@@ -186,7 +189,22 @@ function PlatformPage() {
       )}
 
       {tab === "schools" && (
-        <div className={card}>
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+            {[
+              ["Active schools", metrics?.active_schools ?? 0, "text-ok"],
+              ["Trial schools", metrics?.trial_schools ?? 0, "text-brand"],
+              ["Suspended", metrics?.suspended_schools ?? 0, "text-danger"],
+              ["Payments this month", `${(metrics?.payments_received_this_month ?? 0).toLocaleString()} RWF`, "text-ink"],
+              ["Paid until / renewal due", metrics?.renewal_attention ?? 0, "text-warn"],
+            ].map(([label, value, color]) => (
+              <div key={String(label)} className={card}>
+                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-faint">{label}</p>
+                <p className={`mt-2 text-2xl font-bold ${color}`}>{value}</p>
+              </div>
+            ))}
+          </div>
+          <div className={card}>
           <form
             className="flex flex-wrap gap-2"
             onSubmit={(e) => {
@@ -312,6 +330,7 @@ function PlatformPage() {
             </div>
           </div>
         </div>
+        </div>
       )}
 
       {tab === "staff" && (
@@ -392,9 +411,51 @@ function PlatformPage() {
           </div>
           <div className={card}>
             <h3 className="mb-4 text-sm font-semibold text-soft">Assign staff to schools</h3>
-            {staff
-              .filter((p) => !p.roles.includes("system_admin"))
-              .map((p) => {
+            <div className="mb-4 flex flex-wrap gap-2">
+              <select value={staffSchoolFilter} onChange={(e) => setStaffSchoolFilter(e.target.value)} className={field}>
+                <option value="">All schools</option>
+                {schools.map((school) => (
+                  <option key={school.id} value={school.id}>{school.name}</option>
+                ))}
+                <option value="unassigned">No school</option>
+              </select>
+              <input
+                value={staffSearch}
+                onChange={(e) => setStaffSearch(e.target.value)}
+                placeholder="Search staff name or email"
+                className={`${field} min-w-52 flex-1`}
+              />
+            </div>
+            {schools
+              .filter((school) => !staffSchoolFilter || staffSchoolFilter === school.id)
+              .map((school) => {
+                const schoolStaff = staff
+                  .filter((p) => !p.roles.includes("system_admin"))
+                  .filter((p) => p.school_id === school.id)
+                  .filter((p) => {
+                    const needle = staffSearch.trim().toLowerCase();
+                    return !needle || `${p.full_name} ${p.email ?? ""}`.toLowerCase().includes(needle);
+                  });
+                if (!schoolStaff.length) return null;
+                const open = expandedSchools.has(school.id);
+                return (
+                  <div key={school.id} className="mb-2 overflow-hidden rounded-2xl border border-hairline">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedSchools((current) => {
+                        const next = new Set(current);
+                        if (next.has(school.id)) next.delete(school.id);
+                        else next.add(school.id);
+                        return next;
+                      })}
+                      className="flex w-full items-center justify-between bg-glass-bright px-4 py-3 text-left"
+                    >
+                      <span className="text-sm font-bold text-ink">{school.name}</span>
+                      <span className="text-xs text-soft">{schoolStaff.length} staff · {open ? "Hide" : "Show"}</span>
+                    </button>
+                    {open && (
+                      <div className="px-3">
+                        {schoolStaff.map((p) => {
                 // Determine current role (prefer new roles over legacy, null if none found)
                 const role: StaffRole | "" =
                   (p.roles.find((r) => ["school_director", "master_of_discipline", "matron", "patron"].includes(r)) as StaffRole) ||
@@ -455,8 +516,25 @@ function PlatformPage() {
                       Set temp password
                     </button>
                   </div>
+                        );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
+            {staffSchoolFilter === "unassigned" && (
+              <div className="mb-2 rounded-2xl border border-hairline px-4 py-3">
+                {staff
+                  .filter((p) => !p.roles.includes("system_admin") && !p.school_id)
+                  .filter((p) => !staffSearch.trim() || `${p.full_name} ${p.email ?? ""}`.toLowerCase().includes(staffSearch.trim().toLowerCase()))
+                  .map((p) => (
+                    <p key={p.id} className="border-t border-hairline py-2 text-sm text-ink first:border-0">
+                      {p.full_name || p.email} <span className="text-soft">— no school</span>
+                    </p>
+                  ))}
+              </div>
+            )}
             {staff.filter((p) => !p.roles.includes("system_admin")).length === 0 && (
               <p className="text-sm text-faint">No staff accounts yet.</p>
             )}
@@ -495,6 +573,16 @@ function PlatformPage() {
                 }
                 className={field}
                 placeholder="Trial ends"
+              />
+              <input
+                type="date"
+                defaultValue={s.paid_until ?? s.trial_ends_at ?? ""}
+                onBlur={(e) =>
+                  run.mutate(() => updateFn({ data: { id: s.id, paid_until: e.target.value || null } }))
+                }
+                className={field}
+                title="Paid until"
+                placeholder="Paid until"
               />
               <input
                 type="number"
