@@ -14,6 +14,11 @@ export interface EvidenceResult {
   usedFallback: boolean;
 }
 
+export interface UploadedConductPhoto {
+  storage_path: string;
+  signed_url: string | null;
+}
+
 /**
  * Upload to the conduct-evidence bucket under <school_id>/.
  * Always converts photos to JPEG (max 1600px, quality 0.8) to handle HEIC/WEBP from phones.
@@ -47,6 +52,48 @@ export async function uploadEvidence(file: File | null, schoolId: string | null)
     const dataUrl = await fileToResizedDataUrl(file, 800);
     return { evidence_path: null, evidence_url: dataUrl, usedFallback: true };
   }
+}
+
+export async function uploadConductPhotos(
+  photos: File[],
+  schoolId: string | null,
+  conductLogId: string,
+  userId: string | null,
+): Promise<{ uploaded: UploadedConductPhoto[]; fallback: boolean }> {
+  if (!photos.length) return { uploaded: [], fallback: false };
+  if (!schoolId) return { uploaded: [], fallback: true };
+
+  const uploaded: UploadedConductPhoto[] = [];
+  for (const photo of photos) {
+    try {
+      const path = `${schoolId}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.jpg`;
+      const { error: uploadError } = await supabase.storage
+        .from(EVIDENCE_BUCKET)
+        .upload(path, photo, { contentType: "image/jpeg", upsert: false });
+      if (uploadError) throw uploadError;
+
+      const { data: signed } = await supabase.storage
+        .from(EVIDENCE_BUCKET)
+        .createSignedUrl(path, 60 * 30);
+      uploaded.push({ storage_path: path, signed_url: signed?.signedUrl ?? null });
+
+      const { error: insertError } = await db
+        .from("conduct_log_photos")
+        .insert({
+          school_id: schoolId,
+          conduct_log_id: conductLogId,
+          storage_path: path,
+          created_by: userId,
+        });
+      if (insertError) {
+        console.error("Could not record conduct photo metadata", insertError);
+      }
+    } catch (error) {
+      console.error("Could not upload conduct photo", error);
+      return { uploaded, fallback: true };
+    }
+  }
+  return { uploaded, fallback: false };
 }
 
 /**

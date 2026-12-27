@@ -317,6 +317,8 @@ function SystemTab() {
     if (f.critical_threshold < 0 || f.critical_threshold > maxMarks) return setErr(`Critical threshold must be between 0 and ${maxMarks}.`);
     if (f.warning_threshold <= f.critical_threshold || f.warning_threshold > maxMarks)
       return setErr(`Warning threshold must be above the critical threshold and at most ${maxMarks}.`);
+    const photoLinkDays = f.photo_link_days ?? 7;
+    if (photoLinkDays < 1 || photoLinkDays > 30) return setErr("Parent photo links must expire in 1 to 30 days.");
     setErr(null);
     setBusy(true);
     try {
@@ -328,6 +330,8 @@ function SystemTab() {
         warning_threshold: f.warning_threshold,
         notify_on_threshold: f.notify_on_threshold,
         good_deed_reward_type: f.good_deed_reward_type ?? "recognition",
+        photos_enabled: f.photos_enabled ?? true,
+        photo_link_days: photoLinkDays,
       }, schoolId);
       toast.success("System preferences saved");
       void qc.invalidateQueries({ queryKey: ["school-settings", schoolId] });
@@ -360,6 +364,22 @@ function SystemTab() {
         <label className="flex items-center gap-2 text-sm text-body">
           <input type="checkbox" checked={f.notify_on_threshold} onChange={(e) => setF({ ...f, notify_on_threshold: e.target.checked })} />
           Notify when a student's balance crosses a threshold
+        </label>
+        <label className="flex items-center gap-2 text-sm text-body">
+          <input type="checkbox" checked={f.photos_enabled ?? true} onChange={(e) => setF({ ...f, photos_enabled: e.target.checked })} />
+          Allow photos
+        </label>
+        <label className="block text-xs font-semibold text-soft">
+          Parent photo links expire after
+          <input
+            type="number"
+            min={1}
+            max={30}
+            className={`${inp} mt-1`}
+            value={f.photo_link_days ?? 7}
+            onChange={(e) => setF({ ...f, photo_link_days: Number(e.target.value) })}
+          />
+          <p className="mt-1 text-xs text-faint">Number of days (1–30). Default: 7 days.</p>
         </label>
         <label className="block text-xs font-semibold text-soft">
           Good deed reward system

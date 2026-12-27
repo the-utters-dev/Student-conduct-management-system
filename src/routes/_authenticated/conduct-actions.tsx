@@ -5,7 +5,8 @@ import { toast } from "sonner";
 import { DashboardShell } from "@/components/DashboardShell";
 import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
-import { db, insertWithColumnFallback, uploadEvidence } from "@/lib/evidence";
+import { db, insertWithColumnFallback, uploadConductPhotos, uploadEvidence } from "@/lib/evidence";
+import { PhotoCapture, type CapturedPhoto } from "@/components/PhotoCapture";
 import { auditPayload } from "@/lib/tenant";
 import { useSchoolSettings } from "@/hooks/useSchoolSettings";
 import { ParentMessageComposer, type ComposerEntry } from "@/components/ParentMessageComposer";
@@ -81,6 +82,12 @@ interface RecentEntry {
   student: { full_name: string; admission_no: string; class_name: string; parent_phone: string | null } | null;
 }
 
+interface ConductPhotoRow {
+  id: string;
+  conduct_log_id: string;
+  storage_path: string;
+}
+
 const inputClass =
   "w-full rounded-2xl bg-glass-bright px-4 py-3 text-sm text-body outline-none ring-1 ring-hairline transition placeholder:text-faint focus:ring-2 focus:ring-brand/50";
 
@@ -88,6 +95,53 @@ function todayISO() {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function PhotoGalleryDialog({
+  logId,
+  rows,
+  onClose,
+}: {
+  logId: string;
+  rows: ConductPhotoRow[];
+  onClose: () => void;
+}) {
+  const [urls, setUrls] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const rowsKey = rows.map((row) => row.storage_path).join("|");
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all(rows.map(async (row) => {
+      const { data, error: signedError } = await supabase.storage
+        .from("conduct-evidence")
+        .createSignedUrl(row.storage_path, 10 * 60);
+      if (signedError) throw signedError;
+      return data.signedUrl;
+    })).then((signedUrls) => {
+      if (active) setUrls(signedUrls);
+    }).catch((signedError) => {
+      if (active) setError((signedError as Error).message);
+    });
+    return () => { active = false; };
+  }, [logId, rowsKey]);
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>Evidence photos</DialogTitle>
+          <DialogDescription>Links expire 10 minutes after opening this gallery.</DialogDescription>
+        </DialogHeader>
+        {error && <p className="text-sm text-danger">{error}</p>}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {urls.map((url, index) => (
+            <img key={url} src={url} alt={`Evidence photo ${index + 1}`} className="aspect-square w-full rounded-xl object-cover ring-1 ring-hairline" />
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function ConductActionsPage() {
@@ -123,10 +177,10 @@ function ConductActionsPage() {
       setNotifyParent(true);
     }
   }, [selectionMode]);
-  const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
-  const [evidenceKey, setEvidenceKey] = useState(0);
+  const [photos, setPhotos] = useState<CapturedPhoto[]>([]);
   const [composer, setComposer] = useState<ComposerEntry | null>(null);
   const [showConfirmation, setShowConfirmation] = useState(false);
+  const [galleryLogId, setGalleryLogId] = useState<string | null>(null);
 
   const studentsQuery = useQuery({
     queryKey: ["students", "active", schoolId],
@@ -218,6 +272,25 @@ function ConductActionsPage() {
         .limit(12);
       if (res.error) throw res.error;
       return (res.data ?? []) as unknown as RecentEntry[];
+    },
+  });
+
+  const recentPhotosQuery = useQuery({
+    queryKey: ["conduct-log-photos", "recent", schoolId],
+    enabled: Boolean(schoolId),
+    queryFn: async (): Promise<ConductPhotoRow[]> => {
+      if (!schoolId) return [];
+      const res = await db
+        .from("conduct_log_photos")
+        .select("id, conduct_log_id, storage_path")
+        .eq("school_id", schoolId)
+        .order("created_at", { ascending: false })
+        .limit(36);
+      if (res.error) {
+        if ((res.error as { code?: string }).code === "42P01" || (res.error as { code?: string }).code === "PGRST205") return [];
+        throw res.error;
+      }
+      return (res.data ?? []) as unknown as ConductPhotoRow[];
     },
   });
 
@@ -343,7 +416,8 @@ function ConductActionsPage() {
       if (selectionMode === "one") {
         // Single student mode (original logic)
         if (!studentId || !termId) throw new Error("Select a student and an active term first.");
-        const evidence = await uploadEvidence(evidenceFile, schoolId);
+        const firstPhoto = photos[0]?.file ?? null;
+        const evidence = await uploadEvidence(firstPhoto, schoolId);
         const meritPointsValue = Number.parseInt(meritPoints, 10);
         const { data: log, dropped } = await insertWithColumnFallback(
           "conduct_logs",
@@ -415,6 +489,26 @@ function ConductActionsPage() {
         });
         if (auditError) console.error("Failed to write audit entry", auditError);
 
+        let photoUploadFallback = false;
+        if (photos.length > 0) {
+          const photoResult = await uploadConductPhotos(
+            photos.map((photo) => photo.file),
+            schoolId,
+            log.id,
+            user?.id ?? null,
+          );
+          photoUploadFallback = photoResult.fallback;
+          if (photoResult.uploaded.length > 0) {
+            const first = photoResult.uploaded[0];
+            if (first?.signed_url) {
+              await db
+                .from("conduct_logs")
+                .update({ evidence_path: first.storage_path, evidence_url: first.signed_url })
+                .eq("id", log.id);
+            }
+          }
+        }
+
         return {
           count: 1,
           smsQueued,
@@ -424,7 +518,9 @@ function ConductActionsPage() {
             ? "Evidence not stored (database not updated)"
             : evidence.usedFallback
               ? "Photo upload failed — a small copy was saved"
-              : evidenceFile
+              : photoUploadFallback
+                ? "Photo upload failed — conduct log saved"
+                : photos.length
                 ? "Evidence attached"
                 : null,
         };
@@ -437,7 +533,7 @@ function ConductActionsPage() {
         if (targetStudentIds.length === 0 || !termId) throw new Error("Select students and an active term first.");
 
         // Upload evidence once to be reused
-        const evidence = await uploadEvidence(evidenceFile, schoolId);
+        const evidence = await uploadEvidence(photos[0]?.file ?? null, schoolId);
         const meritPointsValue = Number.parseInt(meritPoints, 10);
 
         const offense = offensesQuery.data?.find((o) => o.id === offenseId);
@@ -470,6 +566,18 @@ function ConductActionsPage() {
           .select("id, student_id");
 
         if (logError) throw new Error(logError.message);
+
+        let photoUploadFallback = false;
+        for (const log of (logs ?? [])) {
+          if (!photos.length) break;
+          const photoResult = await uploadConductPhotos(
+            photos.map((photo) => photo.file),
+            schoolId,
+            log.id,
+            user?.id ?? null,
+          );
+          photoUploadFallback ||= photoResult.fallback;
+        }
 
         // Queue parent messages
         const messagesToQueue: any[] = [];
@@ -537,6 +645,13 @@ function ConductActionsPage() {
           messagesQueued,
           studentsWithoutPhone,
           notifyRequested: notifyParent,
+          evidenceNote: evidence.usedFallback
+            ? "Photo upload failed — conduct logs saved"
+            : photoUploadFallback
+              ? "Some photos could not be uploaded — conduct logs saved"
+              : photos.length
+                ? "Evidence photos attached"
+                : null,
         };
       }
     },
@@ -552,6 +667,7 @@ function ConductActionsPage() {
         });
       } else {
         const parts = [`Recorded for ${result.count} students`];
+        if (result.evidenceNote) parts.push(result.evidenceNote);
         if (result.notifyRequested) {
           if ((result.messagesQueued ?? 0) > 0) {
             parts.push(`${result.messagesQueued} parent messages queued`);
@@ -569,8 +685,7 @@ function ConductActionsPage() {
       setMarks("1");
       setMeritPoints("1");
       setOccurredOn(todayISO());
-      setEvidenceFile(null);
-      setEvidenceKey((k) => k + 1);
+      setPhotos([]);
       setSelectedStudentIds(new Set());
       // Prefix keys, so every balance and log list (dashboard, sidebar, reports) refreshes.
       await queryClient.invalidateQueries({ queryKey: ["balance"] });
@@ -1072,25 +1187,16 @@ function ConductActionsPage() {
               />
             </div>
 
-            {can("send_photos") && (
+            {can("send_photos") && schoolSettings?.photos_enabled !== false && (
               <div>
                 <label className="mb-2 block text-[10px] font-bold uppercase tracking-[0.12em] text-faint">
-                  Attach evidence (photo, optional)
+                  Attach evidence photos
                 </label>
-                <input
-                  key={evidenceKey}
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null;
-                    if (f && (!f.type.startsWith("image/") || f.size > 5 * 1024 * 1024)) {
-                      toast.error("Choose an image smaller than 5 MB.");
-                      e.target.value = "";
-                      return;
-                    }
-                    setEvidenceFile(f);
-                  }}
-                  className={`${inputClass} file:mr-3 file:rounded-xl file:border-0 file:bg-brand/10 file:px-3 file:py-1 file:text-brand`}
+                <PhotoCapture
+                  schoolName={schoolSettings?.school_name ?? school?.name ?? "School"}
+                  entryType={entryType}
+                  photos={photos}
+                  onChange={setPhotos}
                 />
               </div>
             )}
@@ -1226,6 +1332,21 @@ function ConductActionsPage() {
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
+                    {(() => {
+                      const photoCount = (recentPhotosQuery.data ?? []).filter((photo) => photo.conduct_log_id === r.id).length;
+                      if (!photoCount) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setGalleryLogId(r.id)}
+                          aria-label={`View ${photoCount} photos`}
+                          className="grid h-9 w-9 place-items-center rounded-xl text-brand ring-1 ring-brand/30 hover:bg-brand/10"
+                        >
+                          <span className="text-[11px] font-bold" aria-hidden="true">Photo</span>
+                          <span className="sr-only">{photoCount} photos</span>
+                        </button>
+                      );
+                    })()}
                     {r.entry_type === "good_deed" && (
                       <a
                         href={`/certificate/${r.id}`}
@@ -1327,6 +1448,13 @@ function ConductActionsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {galleryLogId && (
+        <PhotoGalleryDialog
+          logId={galleryLogId}
+          rows={(recentPhotosQuery.data ?? []).filter((photo) => photo.conduct_log_id === galleryLogId)}
+          onClose={() => setGalleryLogId(null)}
+        />
+      )}
       <ParentMessageComposer entry={composer} onOpenChange={(o) => !o && setComposer(null)} />
     </DashboardShell>
   );

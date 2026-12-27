@@ -16,6 +16,8 @@ export interface SchoolSettings {
   role_titles?: Record<string, string>;
   permissions?: Record<string, Record<PermissionKey, boolean>>;
   good_deed_reward_type?: "recognition" | "merit_points";
+  photos_enabled?: boolean;
+  photo_link_days?: number;
   signature_path?: string | null;
   stamp_path?: string | null;
   director_name?: string | null;
@@ -35,6 +37,8 @@ export const DEFAULT_SETTINGS: SchoolSettings = {
   is_boarding: true,
   max_conduct_marks: 40,
   class_levels: ["S1", "S2", "S3", "S4", "S5", "S6"],
+  photos_enabled: true,
+  photo_link_days: 7,
 };
 
 /** Merges a settings row over the defaults; a null column never replaces a default value. */
