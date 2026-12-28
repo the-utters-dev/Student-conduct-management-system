@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { DashboardShell } from "@/components/DashboardShell";
@@ -13,6 +14,8 @@ import { fileToResizedDataUrl, convertToJpeg } from "@/lib/image";
 import { removeWhiteBackground, fileToDataUrl } from "@/lib/image-transparency";
 import { SignaturePad } from "@/components/SignaturePad";
 import { uploadCertificateBranding, getCertificateBrandingUrl } from "@/lib/certificate.functions";
+import { getSchoolBillingQuote, updateSchoolBilling } from "@/lib/fx.functions";
+import { SUPPORTED_BILLING_CURRENCIES, type BillingCurrency, type BillingMode } from "@/lib/fx";
 import {
   listSchoolStaff,
   inviteSchoolStaff,
@@ -74,6 +77,7 @@ function SettingsPage() {
           <TabsTrigger value="appearance">Appearance</TabsTrigger>
           {showSystem && <TabsTrigger value="system">System Preferences</TabsTrigger>}
           {showCalendar && <TabsTrigger value="calendar">Academic Calendar</TabsTrigger>}
+          {isSchoolDirector && <TabsTrigger value="billing">Billing</TabsTrigger>}
           {showOffences && <TabsTrigger value="offences">Offences</TabsTrigger>}
           {showCategories && <TabsTrigger value="categories">Good Deed Categories</TabsTrigger>}
           {isSchoolDirector && <TabsTrigger value="certificates">Certificates</TabsTrigger>}
@@ -83,6 +87,7 @@ function SettingsPage() {
         <TabsContent value="appearance"><AppearanceTab /></TabsContent>
         {showSystem && <TabsContent value="system"><SystemTab /></TabsContent>}
         {showCalendar && <TabsContent value="calendar"><CalendarTab /></TabsContent>}
+        {isSchoolDirector && <TabsContent value="billing"><BillingTab /></TabsContent>}
         {showOffences && <TabsContent value="offences"><OffencesTab /></TabsContent>}
         {showCategories && <TabsContent value="categories"><CategoriesTab /></TabsContent>}
         {isSchoolDirector && <TabsContent value="certificates"><CertificatesTab /></TabsContent>}
@@ -292,6 +297,90 @@ function AppearanceTab() {
         ))}
       </div>
       <p className="mt-4 text-xs text-faint">Theme choices are saved on this device.</p>
+    </div>
+  );
+}
+
+function BillingTab() {
+  const { schoolId } = useAuth();
+  const quoteFn = useServerFn(getSchoolBillingQuote);
+  const updateFn = useServerFn(updateSchoolBilling);
+  const qc = useQueryClient();
+  const [currency, setCurrency] = useState<BillingCurrency>("RWF");
+  const [mode, setMode] = useState<BillingMode>("live");
+  const [busy, setBusy] = useState(false);
+
+  const quote = useQuery({
+    queryKey: ["billing-quote", schoolId],
+    queryFn: () => quoteFn({ data: { school_id: schoolId! } }),
+    enabled: Boolean(schoolId),
+  });
+
+  useEffect(() => {
+    if (quote.data) {
+      setCurrency(quote.data.currency);
+      setMode(quote.data.billingMode);
+    }
+  }, [quote.data]);
+
+  async function saveBilling(e: React.FormEvent) {
+    e.preventDefault();
+    if (!schoolId) return;
+    setBusy(true);
+    try {
+      await updateFn({ data: { school_id: schoolId, billing_currency: currency, billing_mode: mode } });
+      toast.success("Billing currency saved");
+      await qc.invalidateQueries({ queryKey: ["billing-quote", schoolId] });
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <form onSubmit={saveBilling} className={`${panel} space-y-4`}>
+        <h3 className="font-display text-lg font-bold text-ink">Billing currency</h3>
+        <label className="block text-xs font-semibold text-soft">
+          Currency
+          <select className={`${inp} mt-1`} value={currency} onChange={(e) => setCurrency(e.target.value as BillingCurrency)}>
+            {SUPPORTED_BILLING_CURRENCIES.map((item) => (
+              <option key={item} value={item}>{item}</option>
+            ))}
+          </select>
+        </label>
+        <label className="block text-xs font-semibold text-soft">
+          Exchange-rate mode
+          <select className={`${inp} mt-1`} value={mode} onChange={(e) => setMode(e.target.value as BillingMode)}>
+            <option value="live">Live, updated from the latest USD rate</option>
+            <option value="fixed">Fixed at the rate saved now</option>
+          </select>
+        </label>
+        <button className={btn} disabled={busy || !schoolId}>
+          {busy ? "Saving..." : "Save billing settings"}
+        </button>
+      </form>
+
+      <div className={panel}>
+        <h3 className="font-display text-lg font-bold text-ink">Monthly subscription</h3>
+        {quote.isLoading ? (
+          <p className="mt-3 text-sm text-soft">Loading exchange rate...</p>
+        ) : quote.error ? (
+          <p className="mt-3 text-sm text-danger">{(quote.error as Error).message}</p>
+        ) : quote.data ? (
+          <div className="mt-4 space-y-3 text-sm">
+            <p className="text-2xl font-bold text-ink">
+              {quote.data.monthlyBillingAmount.toLocaleString()} {quote.data.currency}
+            </p>
+            <p className="text-soft">USD $5.00 per month</p>
+            <p className="text-xs text-faint">
+              1 USD = {quote.data.rate.toLocaleString()} {quote.data.currency}
+            </p>
+            <p className="text-xs text-faint">Source: {quote.data.rateSource}</p>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

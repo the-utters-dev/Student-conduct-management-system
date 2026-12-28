@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { convertUsdToBilling, resolveUsdRate, type BillingCurrency } from "@/lib/fx";
 
 export const PLANS = ["trial", "basic", "pro", "enterprise"] as const;
 export const SCHOOL_STATUSES = ["active", "suspended", "cancelled"] as const;
@@ -12,6 +13,10 @@ export type StaffRole = (typeof STAFF_ROLES)[number];
 export interface PlatformSchool {
   id: string;
   name: string;
+  country: string | null;
+  billing_currency: BillingCurrency | null;
+  fx_lock_rate: number | null;
+  billing_mode: "live" | "fixed";
   plan: Plan;
   status: SchoolStatus;
   status_reason: string | null;
@@ -214,17 +219,43 @@ export const getSchoolDetails = createServerFn({ method: "GET" })
 
 export const createSchool = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: { name: string; plan: Plan; trial_ends_at: string | null; paid_until?: string | null; student_limit: number | null }) => {
+  .inputValidator((d: {
+    name: string;
+    plan: Plan;
+    trial_ends_at: string | null;
+    paid_until?: string | null;
+    student_limit: number | null;
+    country?: string | null;
+    billing_currency?: BillingCurrency;
+  }) => {
     const name = String(d.name ?? "").trim();
     if (name.length < 2 || name.length > 120) throw new Error("School name must be 2–120 characters.");
     if (!PLANS.includes(d.plan)) throw new Error("Unknown plan.");
-    return { name, plan: d.plan, trial_ends_at: d.trial_ends_at || null, paid_until: d.paid_until || d.trial_ends_at || null, student_limit: d.student_limit ?? null };
+    const country = String(d.country ?? "").trim() || null;
+    const billing_currency = d.billing_currency ?? (country === "Rwanda" ? "RWF" : "USD");
+    if (!["USD", "RWF", "EUR", "KES", "UGX", "TZS"].includes(billing_currency)) {
+      throw new Error("Unknown billing currency.");
+    }
+    return {
+      name,
+      plan: d.plan,
+      trial_ends_at: d.trial_ends_at || null,
+      paid_until: d.paid_until || d.trial_ends_at || null,
+      student_limit: d.student_limit ?? null,
+      country,
+      billing_currency,
+      billing_mode: "live",
+    };
   })
   .handler(async ({ data, context }) => {
     const admin = await adminFor(context as never);
     let insertResult = await admin.from("schools").insert(data).select("id, name").single();
-    if (insertResult.error && ("paid_until" in data) && (insertResult.error.code === "42703" || insertResult.error.code === "PGRST204")) {
-      const { paid_until: _paidUntil, ...compatible } = data;
+    if (insertResult.error && (insertResult.error.code === "42703" || insertResult.error.code === "PGRST204")) {
+      const compatible = { ...data };
+      delete (compatible as { paid_until?: string | null }).paid_until;
+      delete (compatible as { country?: string | null }).country;
+      delete (compatible as { billing_currency?: BillingCurrency }).billing_currency;
+      delete (compatible as { billing_mode?: "live" | "fixed" }).billing_mode;
       insertResult = await admin.from("schools").insert(compatible).select("id, name").single();
     }
     const err = missingSetup(insertResult.error);
@@ -244,7 +275,18 @@ export const createSchool = createServerFn({ method: "POST" })
 export const updateSchool = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
-    (d: { id: string; name?: string; plan?: Plan; status?: SchoolStatus; trial_ends_at?: string | null; paid_until?: string | null; student_limit?: number | null }) => {
+    (d: {
+      id: string;
+      name?: string;
+      plan?: Plan;
+      status?: SchoolStatus;
+      trial_ends_at?: string | null;
+      paid_until?: string | null;
+      student_limit?: number | null;
+      country?: string | null;
+      billing_currency?: BillingCurrency;
+      billing_mode?: "live" | "fixed";
+    }) => {
       if (!UUID.test(d.id)) throw new Error("Invalid school ID.");
       if (d.plan && !PLANS.includes(d.plan)) throw new Error("Unknown plan.");
       if (d.status && !SCHOOL_STATUSES.includes(d.status)) throw new Error("Unknown status.");
@@ -255,8 +297,12 @@ export const updateSchool = createServerFn({ method: "POST" })
     const admin = await adminFor(context as never);
     const { id, ...patch } = data;
     let updateResult = await admin.from("schools").update(patch).eq("id", id);
-    if (updateResult.error && ("paid_until" in patch) && (updateResult.error.code === "42703" || updateResult.error.code === "PGRST204")) {
-      const { paid_until: _paidUntil, ...compatible } = patch;
+    if (updateResult.error && (updateResult.error.code === "42703" || updateResult.error.code === "PGRST204")) {
+      const compatible = { ...patch };
+      delete (compatible as { paid_until?: string | null }).paid_until;
+      delete (compatible as { country?: string | null }).country;
+      delete (compatible as { billing_currency?: BillingCurrency }).billing_currency;
+      delete (compatible as { billing_mode?: "live" | "fixed" }).billing_mode;
       updateResult = await admin.from("schools").update(compatible).eq("id", id);
     }
     const err = missingSetup(updateResult.error);
@@ -771,12 +817,47 @@ export const recordSchoolPayment = createServerFn({ method: "POST" })
     const admin = await adminFor(context as never);
     const userId = (context as { userId: string }).userId;
 
+    const { data: school, error: schoolError } = await admin
+      .from("schools")
+      .select("billing_currency, billing_mode, fx_lock_rate")
+      .eq("id", data.school_id)
+      .maybeSingle();
+    if (schoolError) throw new Error(schoolError.message);
+
+    const schoolRow = school as
+      | { billing_currency?: string | null; billing_mode?: "live" | "fixed" | null; fx_lock_rate?: number | null }
+      | null;
+    const currency = (["USD", "RWF", "EUR", "KES", "UGX", "TZS"].includes(schoolRow?.billing_currency ?? "")
+      ? schoolRow?.billing_currency
+      : "RWF") as BillingCurrency;
+    const resolved = await resolveUsdRate(admin, currency);
+    const rate = schoolRow?.billing_mode === "fixed" && Number(schoolRow.fx_lock_rate) > 0
+      ? Number(schoolRow.fx_lock_rate)
+      : resolved.rate;
+    const amountUsd = currency === "USD"
+      ? data.amount
+      : Number((data.amount / rate).toFixed(6));
+
     const { data: payment, error } = await admin
       .from("school_payments")
       .insert({
         school_id: data.school_id,
         payment_date: data.payment_date,
         amount: data.amount,
+        billing_currency: currency,
+        fx_rate_locked: rate,
+        amount_usd: amountUsd,
+        checkout_snapshot: {
+          captured_at: new Date().toISOString(),
+          base_currency: "USD",
+          billing_currency: currency,
+          billing_amount: data.amount,
+          amount_usd: amountUsd,
+          monthly_usd_price: 5,
+          fx_rate: rate,
+          fx_source: resolved.source,
+          billing_mode: schoolRow?.billing_mode ?? "live",
+        },
         method: data.method,
         reference: data.reference || null,
         period_covered: data.period_covered || null,

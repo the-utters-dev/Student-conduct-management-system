@@ -32,6 +32,10 @@ import {
   type SchoolStatus,
   type StaffRole,
 } from "@/lib/platform.functions";
+import {
+  setPlatformFxOverride,
+} from "@/lib/fx.functions";
+import { SUPPORTED_BILLING_CURRENCIES, type BillingCurrency } from "@/lib/fx";
 
 export const Route = createFileRoute("/_authenticated/platform")({
   head: () => ({
@@ -74,9 +78,14 @@ function PlatformPage() {
   const deleteFn = useServerFn(deleteSchool);
   const downloadFn = useServerFn(downloadSchoolData);
   const setTempPasswordFn = useServerFn(setTemporaryPassword);
+  const setFxOverrideFn = useServerFn(setPlatformFxOverride);
 
   const [tab, setTab] = useState<"schools" | "staff" | "subs">("schools");
   const [name, setName] = useState("");
+  const [country, setCountry] = useState("Rwanda");
+  const [billingCurrency, setBillingCurrency] = useState<BillingCurrency>("RWF");
+  const [overrideCurrency, setOverrideCurrency] = useState<BillingCurrency>("RWF");
+  const [overrideRate, setOverrideRate] = useState("");
   const [plan, setPlan] = useState<Plan>("trial");
   const [invite, setInvite] = useState({
     email: "",
@@ -210,7 +219,16 @@ function PlatformPage() {
             onSubmit={(e) => {
               e.preventDefault();
               run.mutate(() =>
-                createFn({ data: { name, plan, trial_ends_at: null, student_limit: null } }).then(() => setName(""))
+                createFn({
+                  data: {
+                    name,
+                    plan,
+                    trial_ends_at: null,
+                    student_limit: null,
+                    country,
+                    billing_currency: billingCurrency,
+                  },
+                }).then(() => setName(""))
               );
             }}
           >
@@ -220,6 +238,34 @@ function PlatformPage() {
               placeholder="New school name"
               className={`${field} flex-1`}
             />
+            <select
+              value={country}
+              onChange={(e) => {
+                const nextCountry = e.target.value;
+                setCountry(nextCountry);
+                setBillingCurrency(
+                  nextCountry === "Rwanda" ? "RWF"
+                    : nextCountry === "Kenya" ? "KES"
+                      : nextCountry === "Uganda" ? "UGX"
+                        : nextCountry === "Tanzania" ? "TZS"
+                          : "USD",
+                );
+              }}
+              className={field}
+            >
+              {["Rwanda", "Kenya", "Uganda", "Tanzania", "United States", "Other"].map((item) => (
+                <option key={item} value={item}>{item}</option>
+              ))}
+            </select>
+            <select
+              value={billingCurrency}
+              onChange={(e) => setBillingCurrency(e.target.value as BillingCurrency)}
+              className={field}
+            >
+              {SUPPORTED_BILLING_CURRENCIES.map((currency) => (
+                <option key={currency} value={currency}>{currency}</option>
+              ))}
+            </select>
             <select value={plan} onChange={(e) => setPlan(e.target.value as Plan)} className={field}>
               {PLANS.map((p) => (
                 <option key={p} value={p}>
@@ -545,9 +591,53 @@ function PlatformPage() {
       {tab === "subs" && (
         <div className={card}>
           <h3 className="mb-4 text-sm font-semibold text-soft">Manage subscriptions and school status</h3>
+          <div className="mb-5 flex flex-wrap items-end gap-2 rounded-2xl bg-glass-bright p-4">
+            <div>
+              <p className="text-xs font-semibold text-soft">Platform FX override</p>
+              <p className="mt-1 text-[11px] text-faint">USD-based rate; used by all schools billing in this currency.</p>
+            </div>
+            <select value={overrideCurrency} onChange={(e) => setOverrideCurrency(e.target.value as BillingCurrency)} className={field}>
+              {SUPPORTED_BILLING_CURRENCIES.filter((currency) => currency !== "USD").map((currency) => (
+                <option key={currency} value={currency}>{currency}</option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min="0.000001"
+              step="0.000001"
+              value={overrideRate}
+              onChange={(e) => setOverrideRate(e.target.value)}
+              placeholder="Override rate"
+              className={field}
+            />
+            <button
+              disabled={!overrideRate || Number(overrideRate) <= 0}
+              onClick={() => run.mutate(() =>
+                setFxOverrideFn({ data: { target_currency: overrideCurrency, rate: Number(overrideRate) } })
+                  .then(() => setOverrideRate(""))
+              )}
+              className="rounded-2xl bg-brand px-4 py-2 text-sm font-semibold text-on-brand disabled:opacity-50"
+            >
+              Set override
+            </button>
+          </div>
           {schools.map((s) => (
             <div key={s.id} className="flex flex-wrap items-center gap-2 border-t border-hairline py-3 first:border-0">
               <p className="min-w-48 flex-1 text-[13px] font-semibold text-ink">{s.name}</p>
+              <select
+                value={s.billing_currency ?? "RWF"}
+                onChange={(e) =>
+                  run.mutate(() =>
+                    updateFn({ data: { id: s.id, billing_currency: e.target.value as BillingCurrency } })
+                  )
+                }
+                className={field}
+                title="Billing currency"
+              >
+                {SUPPORTED_BILLING_CURRENCIES.map((currency) => (
+                  <option key={currency} value={currency}>{currency}</option>
+                ))}
+              </select>
               <select
                 value={s.plan}
                 onChange={(e) => run.mutate(() => updateFn({ data: { id: s.id, plan: e.target.value as Plan } }))}

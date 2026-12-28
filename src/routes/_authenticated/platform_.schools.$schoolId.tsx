@@ -16,6 +16,7 @@ import {
   updateSupportNoteStatus,
   type SchoolStatus,
 } from "@/lib/platform.functions";
+import { getSchoolBillingQuote } from "@/lib/fx.functions";
 
 export const Route = createFileRoute("/_authenticated/platform_/schools/$schoolId")({
   component: SchoolDetailPage,
@@ -300,6 +301,7 @@ function SubscriptionTab({ schoolId, school }: { schoolId: string; school: any }
   const qc = useQueryClient();
   const recordPaymentFn = useServerFn(recordSchoolPayment);
   const getPaymentsFn = useServerFn(getSchoolPayments);
+  const quoteFn = useServerFn(getSchoolBillingQuote);
 
   const [showPaymentForm, setShowPaymentForm] = useState(false);
   const [payment, setPayment] = useState({
@@ -314,6 +316,11 @@ function SubscriptionTab({ schoolId, school }: { schoolId: string; school: any }
   const { data: payments = [] } = useQuery({
     queryKey: ["school-payments", schoolId],
     queryFn: () => getPaymentsFn({ data: { school_id: schoolId } }),
+  });
+
+  const { data: quote } = useQuery({
+    queryKey: ["billing-quote", schoolId],
+    queryFn: () => quoteFn({ data: { school_id: schoolId } }),
   });
 
   const recordMutation = useMutation({
@@ -366,6 +373,20 @@ function SubscriptionTab({ schoolId, school }: { schoolId: string; school: any }
               {school.status}
             </p>
           </div>
+          {quote && (
+            <>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-faint">Billing currency</p>
+                <p className="mt-1 text-sm text-ink">{quote.currency}</p>
+              </div>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-faint">Monthly checkout</p>
+                <p className="mt-1 text-sm text-ink">
+                  $5.00 = {quote.monthlyBillingAmount.toLocaleString()} {quote.currency}
+                </p>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -393,7 +414,7 @@ function SubscriptionTab({ schoolId, school }: { schoolId: string; school: any }
                 />
               </label>
               <label className="block text-xs font-semibold text-soft">
-                Amount (RWF)
+                Amount ({quote?.currency ?? "RWF"})
                 <input
                   type="number"
                   className={`${field} mt-1 w-full`}
