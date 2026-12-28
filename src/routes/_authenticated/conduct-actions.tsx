@@ -88,6 +88,12 @@ interface ConductPhotoRow {
   storage_path: string;
 }
 
+interface EvidenceLinkRow {
+  conduct_log_id: string;
+  first_opened_at: string | null;
+  expires_at: string;
+}
+
 const inputClass =
   "w-full rounded-2xl bg-glass-bright px-4 py-3 text-sm text-body outline-none ring-1 ring-hairline transition placeholder:text-faint focus:ring-2 focus:ring-brand/50";
 
@@ -291,6 +297,26 @@ function ConductActionsPage() {
         throw res.error;
       }
       return (res.data ?? []) as unknown as ConductPhotoRow[];
+    },
+  });
+
+  const evidenceLinksQuery = useQuery({
+    queryKey: ["evidence-links", "recent", schoolId],
+    enabled: Boolean(schoolId),
+    refetchInterval: 5000,
+    queryFn: async (): Promise<EvidenceLinkRow[]> => {
+      if (!schoolId) return [];
+      const res = await db
+        .from("evidence_links")
+        .select("conduct_log_id, first_opened_at, expires_at")
+        .eq("school_id", schoolId)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (res.error) {
+        if ((res.error as { code?: string }).code === "42P01" || (res.error as { code?: string }).code === "PGRST205") return [];
+        throw res.error;
+      }
+      return (res.data ?? []) as unknown as EvidenceLinkRow[];
     },
   });
 
@@ -1330,6 +1356,20 @@ function ConductActionsPage() {
                         : r.offense?.title ?? r.reason ?? "Conduct review"} · {r.occurred_on}
                       {r.evidence_url ? " · 📎" : ""}
                     </p>
+                    {(() => {
+                      const photoCount = (recentPhotosQuery.data ?? []).filter((photo) => photo.conduct_log_id === r.id).length;
+                      if (!photoCount) return null;
+                      const link = (evidenceLinksQuery.data ?? [])
+                        .filter((row) => row.conduct_log_id === r.id)
+                        .sort((a, b) => b.expires_at.localeCompare(a.expires_at))[0];
+                      return (
+                        <p className="mt-1 text-[10px] text-soft">
+                          {link?.first_opened_at
+                            ? `Parent opened the photo · ${new Date(link.first_opened_at).toLocaleString("en-GB")}`
+                            : "Not opened yet"}
+                        </p>
+                      );
+                    })()}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     {(() => {

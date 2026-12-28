@@ -42,6 +42,7 @@ interface Staff {
 const FILTERS: Record<string, { label: string; match: (a: string) => boolean }> = {
   all: { label: "All actions", match: () => true },
   conduct: { label: "Conduct actions", match: (a) => a.includes("CONDUCT") },
+  evidence: { label: "Evidence links", match: (a) => a.includes("EVIDENCE_LINK") },
   login: { label: "Login attempts", match: (a) => a.includes("LOGIN") || a.includes("SIGN") },
   profile: { label: "Profile updates", match: (a) => a.includes("PROFILE") },
 };
@@ -194,6 +195,18 @@ function AuditViewer() {
                 <Field k="ID" v={selected.entity_id ?? "—"} mono />
                 <Field k="Recorded" v={new Date(selected.created_at).toLocaleString("en-GB")} />
               </Section>
+              {(selected.action === "CREATE_EVIDENCE_LINK" || selected.action === "OPEN_EVIDENCE_LINK") && (
+                <Section title="Photo link">
+                  <Field k="Status" v={selected.action === "OPEN_EVIDENCE_LINK" ? "Parent opened the photo" : "Link created"} />
+                  <Field k="Conduct entry" v={String(selPayload["conduct_log_id"] ?? "—")} mono />
+                  {typeof selPayload["opened_at"] === "string" && (
+                    <Field k="Opened" v={new Date(selPayload["opened_at"]).toLocaleString("en-GB")} />
+                  )}
+                  {typeof selPayload["expires_at"] === "string" && (
+                    <Field k="Expires" v={new Date(selPayload["expires_at"]).toLocaleString("en-GB")} />
+                  )}
+                </Section>
+              )}
               <Section title="IP / session metadata">
                 <Field k="IP address" v={String(selPayload["ip"] ?? "Not captured")} />
                 <Field k="Device" v={String(session["user_agent"] ?? "Not captured")} />

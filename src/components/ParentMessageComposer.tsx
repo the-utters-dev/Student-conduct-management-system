@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useAuth } from "@/hooks/useAuth";
 import { db, insertWithColumnFallback } from "@/lib/evidence";
+import { supabase } from "@/integrations/supabase/client";
 import { auditPayload, schoolColumn } from "@/lib/tenant";
 import {
   buildParentMessage,
@@ -12,6 +13,7 @@ import {
   type MessageChannel,
   type MessageContext,
 } from "@/lib/messaging";
+import { ensureEvidenceLink } from "@/lib/evidence-links.functions";
 
 export interface ComposerEntry {
   conductLogId: string;
@@ -38,6 +40,53 @@ export function ParentMessageComposer({
   const [channel, setChannel] = useState<MessageChannel>("sms");
   const [text, setText] = useState("");
   const [phone, setPhone] = useState("");
+  const [evidenceToken, setEvidenceToken] = useState<string | null>(null);
+  const [shareFiles, setShareFiles] = useState<File[]>([]);
+  const [canShareFiles, setCanShareFiles] = useState(false);
+
+  useEffect(() => {
+    setEvidenceToken(null);
+    setShareFiles([]);
+    setCanShareFiles(false);
+    if (!entry) return;
+
+    void ensureEvidenceLink({ data: { conductLogId: entry.conductLogId } })
+      .then(async ({ token }) => {
+        setEvidenceToken(token);
+        const { data: photos } = await db
+          .from("conduct_log_photos")
+          .select("storage_path")
+          .eq("conduct_log_id", entry.conductLogId)
+          .eq("school_id", schoolId);
+        if (!photos?.length) return;
+        const files: File[] = [];
+        for (let index = 0; index < photos.length; index++) {
+          const photo = photos[index] as { storage_path: string };
+          const { data: signed } = await supabase.storage
+            .from("conduct-evidence")
+            .createSignedUrl(photo.storage_path, 600);
+          if (!signed?.signedUrl) continue;
+          try {
+            const response = await fetch(signed.signedUrl);
+            if (!response.ok) continue;
+            const blob = await response.blob();
+            files.push(new File([blob], `evidence-${index + 1}.jpg`, { type: blob.type || "image/jpeg" }));
+          } catch {
+            // Web Share can proceed without files if the browser cannot download them.
+          }
+        }
+        setShareFiles(files);
+        setCanShareFiles(
+          files.length > 0 &&
+          typeof navigator.share === "function" &&
+          typeof navigator.canShare === "function" &&
+          navigator.canShare({ files })
+        );
+      })
+      .catch(() => {
+        setEvidenceToken(null);
+      });
+  }, [entry, schoolId]);
 
   useEffect(() => {
     if (templateType === "student_of_week") {
@@ -68,8 +117,16 @@ export function ParentMessageComposer({
     setPhone(entry.phone ?? "");
     // Use tenant school name, or fallback to entry.context.schoolName
     const contextWithSchool = { ...entry.context, schoolName: school?.name ?? entry.context.schoolName };
-    setText(buildParentMessage(channel, contextWithSchool));
-  }, [entry, channel, school, templateType]);
+    const baseText = buildParentMessage(channel, contextWithSchool);
+    const serverAppUrl = typeof process !== "undefined"
+      ? (process.env["APP_URL"] as string | undefined) ?? (process.env["VITE_APP_URL"] as string | undefined)
+      : undefined;
+    const appUrl = serverAppUrl?.replace(/\/$/, "")
+      || (typeof window !== "undefined" ? window.location.origin : "");
+    setText(evidenceToken
+      ? `${baseText}\n\nEvidence photos: ${appUrl}/e/${evidenceToken}`
+      : baseText);
+  }, [entry, channel, school, templateType, evidenceToken]);
 
   const save = useMutation({
     mutationFn: async (status: "draft" | "pending") => {
@@ -213,15 +270,46 @@ export function ParentMessageComposer({
                 Save draft
               </button>
               {channel === "whatsapp" ? (
-                <a
-                  href={phone ? whatsappLink(phone, text) : undefined}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => phone && isDisciplineStaff && save.mutate("pending")}
-                  className={`rounded-2xl bg-brand px-4 py-2.5 text-sm font-semibold text-on-brand ${phone ? "" : "pointer-events-none opacity-50"}`}
-                >
-                  Open in WhatsApp
-                </a>
+                <>
+                  {canShareFiles ? (
+                    <button
+                      type="button"
+                      disabled={!isDisciplineStaff || save.isPending}
+                      onClick={async () => {
+                        try {
+                          await navigator.share({
+                            files: shareFiles,
+                            text,
+                            title: "Parent conduct notice",
+                          });
+                          if (isDisciplineStaff) save.mutate("pending");
+                        } catch (error) {
+                          if ((error as DOMException).name !== "AbortError") {
+                            toast.error("Could not share the photos.");
+                          }
+                        }
+                      }}
+                      className="rounded-2xl bg-brand px-4 py-2.5 text-sm font-semibold text-on-brand disabled:opacity-50"
+                    >
+                      Share on WhatsApp with photo
+                    </button>
+                  ) : (
+                    <a
+                      href={phone ? whatsappLink(phone, text) : undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => phone && isDisciplineStaff && save.mutate("pending")}
+                      className={`rounded-2xl bg-brand px-4 py-2.5 text-sm font-semibold text-on-brand ${phone ? "" : "pointer-events-none opacity-50"}`}
+                    >
+                      Open in WhatsApp
+                    </a>
+                  )}
+                  {canShareFiles && (
+                    <p className="basis-full text-right text-[11px] text-soft">
+                      The parent number cannot be pre-filled by photo sharing. Choose the recipient in WhatsApp.
+                    </p>
+                  )}
+                </>
               ) : (
                 <button
                   type="button"
