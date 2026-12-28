@@ -10,7 +10,10 @@ interface PhotoCaptureProps {
   schoolName: string;
   entryType: "deduction" | "restoration" | "good_deed";
   photos: CapturedPhoto[];
+  autoOpenCamera?: boolean;
   onChange: (photos: CapturedPhoto[]) => void;
+  onProcessingChange?: (processing: boolean) => void;
+  onError?: (message: string | null) => void;
 }
 
 async function resizeAndStamp(file: File, schoolName: string): Promise<CapturedPhoto> {
@@ -53,10 +56,16 @@ async function resizeAndStamp(file: File, schoolName: string): Promise<CapturedP
   }
 }
 
-export function PhotoCapture({ schoolName, entryType, photos, onChange }: PhotoCaptureProps) {
+export function PhotoCapture({ schoolName, entryType, photos, onChange, onProcessingChange, onError, autoOpenCamera = false }: PhotoCaptureProps) {
   const [activePhoto, setActivePhoto] = useState<CapturedPhoto | null>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!autoOpenCamera) return undefined;
+    const timer = window.setTimeout(() => cameraRef.current?.click(), 150);
+    return () => window.clearTimeout(timer);
+  }, [autoOpenCamera]);
 
 
   async function addFiles(files: FileList | null) {

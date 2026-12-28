@@ -229,8 +229,42 @@ function StudentsPage() {
           </div>
         )}
 
-        <div className="mt-5 overflow-x-auto rounded-2xl ring-1 ring-hairline">
-          <table className="w-full min-w-[860px] border-collapse text-left">
+        <div className="mt-5 space-y-3 md:hidden">
+          {isPending && Array.from({ length: 4 }).map((_, index) => (
+            <div key={index} className="h-28 animate-pulse rounded-lg border border-hairline bg-glass-soft" />
+          ))}
+          {!isPending && pageRows.map((student) => {
+            const status = statusOf(student);
+            return (
+              <article key={student.id} className="rounded-lg border border-hairline bg-glass-bright p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="truncate text-sm font-bold text-ink">{student.full_name}</h3>
+                    <p className="mt-1 text-xs text-soft">{student.admission_no} · {student.class_name}</p>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-bold ${status === "active" ? "bg-ok/15 text-ok" : status === "graduated" ? "bg-brand/15 text-brand" : "bg-danger/15 text-danger"}`}>
+                    {status === "inactive" ? "Inactive" : STATUS_LABELS[status]}
+                  </span>
+                </div>
+                <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                  <div><dt className="text-faint">Residence</dt><dd className="mt-0.5 text-body">{[student.village, student.cell, student.sector, student.district].filter(Boolean).join(", ") || "—"}</dd></div>
+                  <div><dt className="text-faint">Parent</dt><dd className="mt-0.5 text-body">{student.parent_name || student.father_name || student.mother_name || "—"}</dd></div>
+                  <div><dt className="text-faint">Phone</dt><dd className="mt-0.5 text-body">{student.parent_phone || "No phone"}</dd></div>
+                  <div><dt className="text-faint">Sex</dt><dd className="mt-0.5 text-body">{student.gender || "Not recorded"}</dd></div>
+                </dl>
+                {canDelete && (
+                  <button onClick={() => setToDelete(student)} className="mt-3 text-xs font-semibold text-danger" aria-label={`Delete ${student.full_name}`}>
+                    Delete student
+                  </button>
+                )}
+              </article>
+            );
+          })}
+          {!isPending && filtered.length === 0 && <p className="rounded-lg border border-hairline py-8 text-center text-sm text-soft">No students match these filters.</p>}
+        </div>
+
+        <div className="mt-5 hidden overflow-x-auto rounded-lg ring-1 ring-hairline md:block">
+          <table className="w-full border-collapse text-left">
             <thead>
               <tr className="bg-glass-bright">
                 {["Student", "Admission no", "Class", "Residence", "Parent contact", "Status", ""].map(

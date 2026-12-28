@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -151,6 +151,7 @@ function PhotoGalleryDialog({
 }
 
 function ConductActionsPage() {
+  const locationHash = useRouterState({ select: (state) => state.location.hash });
   const { isDisciplineStaff, user, schoolId, school, can, supportView } = useAuth();
   const { data: schoolSettings } = useSchoolSettings();
   const queryClient = useQueryClient();

@@ -149,8 +149,36 @@ function AuditViewer() {
 
       {q.error && <p className="mt-4 text-sm text-danger">Could not load the audit trail.</p>}
 
-      <div className="mt-5 overflow-x-auto">
-        <table className="w-full min-w-[820px] text-left text-sm">
+      <div className="mt-5 space-y-3 md:hidden">
+        {rows.map((log) => {
+          const staff = staffOf(log.user_id);
+          return (
+            <button
+              type="button"
+              key={log.id}
+              onClick={() => setSelected(log)}
+              className="w-full rounded-lg border border-hairline bg-glass-bright p-4 text-left"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-ink">{staff?.full_name || staff?.email || "Unknown user"}</p>
+                  <p className="mt-1 text-xs text-soft">{new Date(log.created_at).toLocaleString("en-GB")}</p>
+                </div>
+                <span className="max-w-[45%] truncate rounded-full bg-glass-soft px-2 py-1 font-mono text-[10px] font-bold text-brand">{log.action}</span>
+              </div>
+              <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
+                <div><dt className="text-faint">Entity</dt><dd className="mt-1 text-body">{log.entity_type}</dd></div>
+                <div><dt className="text-faint">Target</dt><dd className="mt-1 truncate font-mono text-body">{log.entity_id?.slice(0, 8) ?? "—"}</dd></div>
+              </dl>
+            </button>
+          );
+        })}
+        {!q.isPending && !rows.length && <p className="rounded-lg border border-hairline py-8 text-center text-sm text-soft">No audit entries match these filters.</p>}
+        {q.isPending && <p className="rounded-lg border border-hairline py-8 text-center text-sm text-soft">Loading…</p>}
+      </div>
+
+      <div className="mt-5 hidden overflow-x-auto md:block">
+        <table className="w-full text-left text-sm">
           <thead className="text-xs uppercase tracking-wide text-faint">
             <tr><th className="py-2">Timestamp</th><th>Staff member</th><th>Action</th><th>Target entity</th><th>Details</th></tr>
           </thead>

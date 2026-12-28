@@ -1,29 +1,50 @@
 import { Link, LinkProps, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { Menu } from "lucide-react";
+import {
+  ArrowLeft,
+  BarChart3,
+  Building2,
+  Camera,
+  ChevronDown,
+  ClipboardCheck,
+  LayoutDashboard,
+  Menu,
+  MoreHorizontal,
+  Settings,
+  Users,
+} from "lucide-react";
 import avatar from "@/assets/avatar.png";
 import { useAuth } from "@/hooks/useAuth";
 import { useSchoolSettings } from "@/hooks/useSchoolSettings";
 import { useConductStandings } from "@/hooks/useConductStandings";
 import { SchoolPicker, SupportViewBanner } from "@/components/SupportView";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
 
 // Pages that show one school's data. The platform owner must pick a school (support view) first.
 const SCHOOL_PAGES = new Set(["/", "/students", "/conduct-actions", "/reports", "/audit-logs"]);
 
 const NAV_ITEMS = [
-  { label: "Dashboard", to: "/", letter: "D", disciplineOnly: false },
-  { label: "Students", to: "/students", letter: "S", disciplineOnly: false },
-  { label: "Conduct Actions", to: "/conduct-actions", letter: "A", disciplineOnly: false },
-  { label: "Reports", to: "/reports", letter: "R", disciplineOnly: false },
-  { label: "Audit Logs", to: "/audit-logs", letter: "L", disciplineOnly: false },
-  { label: "Settings", to: "/settings", letter: "⚙", disciplineOnly: false },
-  { label: "Platform", to: "/platform", letter: "P", disciplineOnly: false, adminOnly: true },
+  { label: "Dashboard", to: "/", letter: "D", disciplineOnly: false, icon: LayoutDashboard },
+  { label: "Students", to: "/students", letter: "S", disciplineOnly: false, icon: Users },
+  { label: "Conduct Actions", to: "/conduct-actions", letter: "A", disciplineOnly: false, icon: ClipboardCheck },
+  { label: "Reports", to: "/reports", letter: "R", disciplineOnly: false, icon: BarChart3 },
+  { label: "Audit Logs", to: "/audit-logs", letter: "L", disciplineOnly: false, icon: ClipboardCheck },
+  { label: "Settings", to: "/settings", letter: "S", disciplineOnly: false, icon: Settings },
+  { label: "Platform", to: "/platform", letter: "P", disciplineOnly: false, adminOnly: true, icon: Building2 },
 ] as {
   label: string;
   to: "/" | "/students" | "/conduct-actions" | "/reports" | "/audit-logs" | "/settings" | "/platform";
   letter: string;
   disciplineOnly: boolean;
   adminOnly?: boolean;
+  icon: typeof LayoutDashboard;
 }[];
 
 type NavItem = (typeof NAV_ITEMS)[number];
@@ -31,12 +52,15 @@ type NavItem = (typeof NAV_ITEMS)[number];
 function SidebarLink({
   item,
   active,
+  collapsed = false,
   onNavigate,
 }: {
   item: NavItem;
   active: boolean;
+  collapsed?: boolean;
   onNavigate?: () => void;
 }) {
+  const Icon = item.icon;
   return (
     <Link
       to={item.to}
@@ -51,21 +75,19 @@ function SidebarLink({
       <span
         className={
           active
-            ? "grid h-8 w-8 place-items-center rounded-xl bg-brand text-sm font-bold text-white shadow-brand-glow"
-            : "grid h-8 w-8 place-items-center rounded-xl bg-glass-bright text-sm font-bold text-soft ring-1 ring-hairline"
+            ? "grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand text-white shadow-brand-glow"
+            : "grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-glass-bright text-soft ring-1 ring-hairline"
         }
       >
-        {item.letter}
+        <Icon size={16} aria-hidden="true" />
       </span>
-      <span
-        className={
-          active
-            ? "text-sm font-semibold text-ink"
-            : "text-sm font-medium text-body"
-        }
-      >
-        {item.label}
-      </span>
+      {!collapsed && (
+        <span
+          className={active ? "text-sm font-semibold text-ink" : "text-sm font-medium text-body"}
+        >
+          {item.label}
+        </span>
+      )}
     </Link>
   );
 }
@@ -78,6 +100,8 @@ interface DashboardShellProps {
 
 export function DashboardShell({ greeting, dateLine, children }: DashboardShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
   const { profile, school: tenantSchool, role, scope, isDisciplineStaff, isPlatformAdmin, supportView, tenancyEnabled, schoolId, can, roleLabel, signOut } = useAuth();
@@ -109,6 +133,61 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
   const openCases = atRisk.length;
   const displayName = profile?.full_name?.trim() || profile?.email || "Staff member";
   const scopeBadge = scope === "Female" ? "Girls" : scope === "Male" ? "Boys" : null;
+
+  const routeLabels: Record<string, string> = {
+    "/": "Dashboard",
+    "/students": "Students",
+    "/conduct-actions": "Conduct Actions",
+    "/reports": "Reports",
+    "/audit-logs": "Audit Logs",
+    "/settings": "Settings",
+    "/settings/certificates": "Certificates",
+    "/certificates/bulk": "Bulk Certificates",
+    "/certificate": "Certificate",
+    "/platform": "Platform",
+  };
+  const segments = pathname.split("/").filter(Boolean);
+  const breadcrumbItems = segments.map((segment, index) => {
+    const path = `/${segments.slice(0, index + 1).join("/")}`;
+    return {
+      label: routeLabels[path] ?? (segment.startsWith("$") ? "Details" : segment.replace(/-/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()) ),
+      path,
+    };
+  });
+  if (!breadcrumbItems.length) breadcrumbItems.push({ label: "Dashboard", path: "/" });
+
+  const handleBack = () => {
+    const hasInternalHistory = typeof window.history.state?.idx === "number" && window.history.state.idx > 0;
+    if (hasInternalHistory) {
+      window.history.back();
+      return;
+    }
+    const parentPath = breadcrumbItems.length > 1
+      ? breadcrumbItems[breadcrumbItems.length - 2]?.path ?? "/"
+      : "/";
+    if (parentPath === "/students") navigate({ to: "/students" });
+    else if (parentPath === "/conduct-actions") navigate({ to: "/conduct-actions" });
+    else if (parentPath === "/reports") navigate({ to: "/reports" });
+    else if (parentPath === "/audit-logs") navigate({ to: "/audit-logs" });
+    else if (parentPath === "/settings") navigate({ to: "/settings" });
+    else if (parentPath === "/platform") navigate({ to: "/platform" });
+    else navigate({ to: "/" });
+  };
+
+  const isDisciplineRole = role === "matron" || role === "patron" || role === "master_of_discipline" || role === "discipline_admin";
+  const isDirectorRole = role === "school_director" || role === "school_leader";
+  const quickActions = isDisciplineRole
+    ? [{ label: "Camera entry", to: "/conduct-actions", icon: Camera, hash: "camera" }]
+    : isDirectorRole
+      ? [
+          { label: "Billing & plan", to: "/settings", icon: Building2, hash: undefined },
+          { label: "Compliance", to: "/audit-logs", icon: ClipboardCheck, hash: undefined },
+        ]
+      : isPlatformAdmin
+        ? [{ label: "Platform schools", to: "/platform", icon: Building2, hash: undefined }]
+        : [];
+
+  const bottomPrimary = navItems.filter((item) => ["/", "/students", "/conduct-actions"].includes(item.to));
 
   return (
     <div className="relative min-h-screen overflow-x-clip font-sans text-body antialiased">
@@ -163,9 +242,18 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
         </div>
       )}
 
-      <div className="relative mx-auto flex min-h-screen max-w-[1440px] gap-3 p-3 md:gap-6 md:p-6">
-        <aside className="hidden w-64 shrink-0 rounded-3xl border border-glass-line bg-glass shadow-panel-lg backdrop-blur-2xl md:block">
-          <div className="flex items-center gap-3 px-6 py-6">
+      <div className="relative mx-auto flex min-h-screen max-w-[1440px] gap-3 p-3 pb-20 md:gap-4 md:p-4 md:pb-4 xl:gap-6 xl:p-6">
+        <aside className={`${railCollapsed ? "md:w-20" : "md:w-56 xl:w-64"} hidden shrink-0 rounded-lg border border-glass-line bg-glass shadow-panel backdrop-blur-2xl md:block transition-[width] duration-200`}>
+          <button
+            type="button"
+            onClick={() => setRailCollapsed((collapsed) => !collapsed)}
+            aria-label={railCollapsed ? "Expand navigation rail" : "Collapse navigation rail"}
+            aria-expanded={!railCollapsed}
+            className="absolute z-20 mt-3 hidden h-8 w-8 -translate-x-1/2 place-items-center rounded-lg border border-hairline bg-glass-bright text-soft shadow-panel md:grid"
+          >
+            <ChevronDown size={15} className={railCollapsed ? "-rotate-90" : "rotate-90"} aria-hidden="true" />
+          </button>
+          <div className={`flex items-center gap-3 py-6 ${railCollapsed ? "justify-center px-2" : "px-6"}`}>
             {school?.logo_url ? (
               <img src={school.logo_url} alt="School logo" className="h-11 w-11 rounded-2xl object-cover ring-1 ring-hairline" />
             ) : (
@@ -173,24 +261,25 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
                 <span className="font-display text-lg font-bold">S</span>
               </div>
             )}
-            <div className="leading-tight">
+            <div className={`leading-tight ${railCollapsed ? "hidden" : "block"}`}>
               <div className="font-display text-[15px] font-bold text-ink">{schoolName}</div>
               <div className="text-[11px] uppercase tracking-[0.14em] text-faint">
                 Conduct &amp; Discipline
               </div>
             </div>
           </div>
-          <div className="px-4">
+          <div className={railCollapsed ? "px-2" : "px-4"}>
             <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-faint">
               Main
             </div>
             <nav className="space-y-1">
               {navItems.map((item) => (
-                <SidebarLink key={item.to} item={item} active={pathname === item.to} />
+                <SidebarLink key={item.to} item={item} active={pathname === item.to} collapsed={railCollapsed} />
               ))}
             </nav>
           </div>
-          <div className="m-4 mt-6 rounded-2xl border border-glass-line bg-glass-soft p-4">
+          {!railCollapsed && (
+          <div className="m-4 mt-6 rounded-lg border border-glass-line bg-glass-soft p-4">
             <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-faint">
               Open cases
             </div>
@@ -203,10 +292,11 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
             </div>
             <div className="mt-2 text-[11px] text-soft">{criticalCount} critical — flagged for review</div>
           </div>
+          )}
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col gap-3 md:gap-6">
-          <div className="flex items-center gap-3 rounded-2xl border border-glass-line bg-glass px-4 py-3 shadow-panel-lg backdrop-blur-2xl md:hidden">
+          <div className="flex items-center gap-3 rounded-lg border border-glass-line bg-glass px-3 py-2 shadow-panel backdrop-blur-2xl md:hidden">
             <button
               type="button"
               aria-label="Open navigation menu"
@@ -223,7 +313,15 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
             </div>
           </div>
 
-          <header className="flex flex-wrap items-center gap-3 rounded-2xl border border-glass-line bg-glass px-4 py-3 shadow-panel-lg backdrop-blur-2xl md:flex-nowrap md:gap-4 md:rounded-3xl md:px-6 md:py-4">
+          <header className="flex flex-wrap items-center gap-3 rounded-lg border border-glass-line bg-glass px-4 py-3 shadow-panel backdrop-blur-2xl md:flex-nowrap md:gap-4 md:px-5">
+            <button
+              type="button"
+              onClick={handleBack}
+              aria-label="Go back"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-hairline bg-glass-bright text-soft transition hover:text-ink"
+            >
+              <ArrowLeft size={18} aria-hidden="true" />
+            </button>
             <div className="flex min-w-0 flex-1 flex-col">
               <div className="font-display text-lg font-bold text-ink">{greeting}</div>
               <div className="text-[12px] text-soft">{dateLine}</div>
@@ -268,6 +366,43 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
             </div>
           </header>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <Breadcrumb>
+              <BreadcrumbList>
+                {breadcrumbItems.map((item, index) => (
+                  <BreadcrumbItem key={item.path}>
+                    {index > 0 && <BreadcrumbSeparator />}
+                    {index === breadcrumbItems.length - 1 ? (
+                      <BreadcrumbPage>{item.label}</BreadcrumbPage>
+                    ) : (
+                      <BreadcrumbLink asChild>
+                        <Link to={item.path as "/"}>{item.label}</Link>
+                      </BreadcrumbLink>
+                    )}
+                  </BreadcrumbItem>
+                ))}
+              </BreadcrumbList>
+            </Breadcrumb>
+            {quickActions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2" aria-label="Quick actions">
+                {quickActions.map((action) => {
+                  const ActionIcon = action.icon;
+                  return (
+                    <Link
+                      key={action.label}
+                      to={action.to}
+                      {...(action.hash ? { hash: action.hash } : {})}
+                      className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-brand/20 bg-brand/10 px-3 py-2 text-xs font-semibold text-brand"
+                    >
+                      <ActionIcon size={15} aria-hidden="true" />
+                      {action.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <SupportViewBanner />
 
           {blocked ? (
@@ -282,6 +417,59 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
           )}
         </div>
       </div>
+
+      <nav
+        aria-label="Mobile primary navigation"
+        className="fixed inset-x-0 bottom-0 z-40 grid h-[64px] grid-cols-4 border-t border-glass-line bg-glass-bright px-2 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_-18px_rgba(15,23,42,0.35)] md:hidden"
+      >
+        {bottomPrimary.map((item) => {
+          const Icon = item.icon;
+          const active = pathname === item.to;
+          return (
+            <Link
+              key={item.to}
+              to={item.to}
+              className={`flex min-w-0 flex-col items-center justify-center gap-1 text-[10px] font-semibold ${active ? "text-brand" : "text-soft"}`}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span className="truncate">{item.label === "Conduct Actions" ? "Conduct" : item.label}</span>
+            </Link>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setOverflowOpen((open) => !open)}
+          aria-expanded={overflowOpen}
+          className="flex min-w-0 flex-col items-center justify-center gap-1 text-[10px] font-semibold text-soft"
+        >
+          <MoreHorizontal size={18} aria-hidden="true" />
+          <span>More</span>
+        </button>
+      </nav>
+
+      {overflowOpen && (
+        <div className="fixed inset-0 z-50 md:hidden">
+          <button type="button" aria-label="Close overflow menu" className="absolute inset-0 bg-slate-950/35" onClick={() => setOverflowOpen(false)} />
+          <div className="absolute inset-x-3 bottom-[76px] rounded-lg border border-glass-line bg-glass-bright p-2 shadow-panel-lg">
+            <nav aria-label="Secondary navigation" className="grid grid-cols-2 gap-1">
+              {navItems.filter((item) => !bottomPrimary.some((primary) => primary.to === item.to)).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => setOverflowOpen(false)}
+                    className="flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-semibold text-ink hover:bg-glass-soft"
+                  >
+                    <Icon size={17} aria-hidden="true" />
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

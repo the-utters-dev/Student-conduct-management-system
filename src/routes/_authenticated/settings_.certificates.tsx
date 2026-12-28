@@ -455,8 +455,29 @@ function IssuedTab() {
       </div>
 
       {filtered && filtered.length > 0 ? (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
+        <>
+          <div className="space-y-3 md:hidden">
+            {filtered.map((certificate) => (
+              <article key={certificate.id} className="rounded-lg border border-hairline bg-glass-bright p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-ink">{(certificate.data as any)?.student_name ?? "Unknown"}</p>
+                    <p className="mt-1 font-mono text-[11px] text-soft">{certificate.serial_no}</p>
+                  </div>
+                  <span className={certificate.revoked_at ? "rounded-full bg-danger/20 px-2 py-1 text-xs font-semibold text-danger" : "rounded-full bg-ok/20 px-2 py-1 text-xs font-semibold text-ok"}>
+                    {certificate.revoked_at ? "Revoked" : "Valid"}
+                  </span>
+                </div>
+                <p className="mt-3 text-xs text-soft">{certificate.certificate_templates?.name ?? "Unknown template"} · {new Date(certificate.issued_at).toLocaleDateString("en-GB")}</p>
+                <div className="mt-3 flex gap-4">
+                  <a href={`/verify/${certificate.verification_code}`} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-brand underline">Verify</a>
+                  {!certificate.revoked_at && <button onClick={() => setRevokeDialog(certificate)} className="text-xs font-semibold text-danger underline">Revoke</button>}
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full text-left text-sm">
             <thead className="border-b border-glass-line text-xs uppercase text-soft">
               <tr>
                 <th className="px-4 py-3">Serial</th>
@@ -510,8 +531,9 @@ function IssuedTab() {
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
+            </table>
+          </div>
+        </>
       ) : (
         <div className={panel}>
           <p className="text-center text-sm text-soft">

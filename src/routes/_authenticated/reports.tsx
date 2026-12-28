@@ -577,8 +577,25 @@ function ReportsPage() {
               <p className="text-sm text-soft">{needsAttention ? `${needsAttention.criticalPercent.toFixed(0)}% critical students` : "No class data"}</p>
             </div>
           </div>
-          <div className={`${panel} print-card overflow-x-auto`}>
-            <table className="w-full min-w-[900px] text-left text-sm">
+          <div className="grid gap-3 md:hidden">
+            {classResults.map((item, index) => (
+              <article key={item.className} className={`${panel} print-card`}>
+                <div className="flex items-start justify-between gap-3">
+                  <button onClick={() => setSelectedClass(item.className)} className="no-print text-left text-sm font-bold text-brand underline">{item.className}</button>
+                  <span className="text-xs font-bold text-faint">#{index + 1}</span>
+                </div>
+                <dl className="mt-3 grid grid-cols-2 gap-3 text-xs">
+                  <div><dt className="text-faint">Average</dt><dd className="mt-1 text-sm font-bold text-ink">{item.average.toFixed(1)}</dd></div>
+                  <div><dt className="text-faint">Deductions/student</dt><dd className="mt-1 text-sm font-bold text-ink">{item.deductionsPerStudent.toFixed(2)}</dd></div>
+                  <div><dt className="text-faint">Warning</dt><dd className="mt-1 text-sm font-bold text-warn">{item.warningPercent.toFixed(0)}%</dd></div>
+                  <div><dt className="text-faint">Critical</dt><dd className="mt-1 text-sm font-bold text-danger">{item.criticalPercent.toFixed(0)}%</dd></div>
+                </dl>
+              </article>
+            ))}
+            {!classResults.length && <p className={`${panel} py-8 text-center text-sm text-soft`}>No class data for this period.</p>}
+          </div>
+          <div className={`${panel} print-card hidden overflow-x-auto md:block`}>
+            <table className="w-full text-left text-sm">
               <thead className="text-xs uppercase tracking-wide text-faint">
                 <tr>
                   <th className="py-2">Rank</th><th>Class</th><th>Average score</th><th>Deductions/student</th>
