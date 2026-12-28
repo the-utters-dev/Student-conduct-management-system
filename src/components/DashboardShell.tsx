@@ -1,5 +1,7 @@
 import { Link, LinkProps, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import {
   ArrowLeft,
   BarChart3,
@@ -26,6 +28,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { getSchoolBillingStatus } from "@/lib/billing.functions";
 
 // Pages that show one school's data. The platform owner must pick a school (support view) first.
 const SCHOOL_PAGES = new Set(["/", "/students", "/conduct-actions", "/reports", "/audit-logs"]);
@@ -105,6 +108,12 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
   const { profile, school: tenantSchool, role, scope, isDisciplineStaff, isPlatformAdmin, supportView, tenancyEnabled, schoolId, can, roleLabel, signOut } = useAuth();
+  const statusFn = useServerFn(getSchoolBillingStatus);
+  const billingStatus = useQuery({
+    queryKey: ["billing-status", schoolId],
+    queryFn: () => statusFn({ data: { school_id: schoolId! } }),
+    enabled: Boolean(schoolId),
+  });
   const needsSchoolPick = isPlatformAdmin && !supportView && tenancyEnabled && SCHOOL_PAGES.has(pathname);
   const navItems = NAV_ITEMS.filter(
     (i) =>
@@ -122,6 +131,8 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
         ? "Your account isn't linked to a school yet. Ask your platform administrator to assign you."
         : tenantSchool && tenantSchool.status !== "active"
           ? `${tenantSchool.name}'s subscription is ${tenantSchool.status}. Contact your platform administrator to restore access.`
+          : billingStatus.data?.mode === "read_only"
+            ? "Your school is in read-only billing mode. Renew the subscription to restore editing access."
           : null
     : null;
   const roleLabelText = role ? roleLabel(role) : null;
@@ -404,6 +415,25 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
           </div>
 
           <SupportViewBanner />
+
+          {billingStatus.data?.mode && billingStatus.data.mode !== "active" && (
+            <div className={`mb-4 rounded-2xl border p-4 ${billingStatus.data.mode === "read_only" ? "border-danger/30 bg-danger/10" : "border-warn/30 bg-warn/10"}`}>
+              <p className="text-sm font-semibold text-ink">
+                {billingStatus.data.mode === "warning"
+                  ? "Subscription renewal due within 7 days"
+                  : billingStatus.data.mode === "grace"
+                    ? "Subscription grace period"
+                    : "Subscription requires renewal"}
+              </p>
+              <p className="mt-1 text-xs text-soft">
+                {billingStatus.data.mode === "read_only"
+                  ? "Editing is paused until payment is confirmed."
+                  : billingStatus.data.mode === "grace"
+                    ? "Renew now to avoid read-only mode."
+                    : "Renew in Settings Billing to keep uninterrupted access."}
+              </p>
+            </div>
+          )}
 
           {blocked ? (
             <div className="rounded-3xl border border-glass-line bg-glass p-10 shadow-panel backdrop-blur-2xl">

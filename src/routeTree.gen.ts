@@ -25,6 +25,7 @@ import { Route as VerifyCodeRouteImport } from './routes/verify.$code'
 import { Route as AuthenticatedCertificateEntryIdRouteImport } from './routes/_authenticated/certificate.$entryId'
 import { Route as AuthenticatedCertificatesBulkRouteImport } from './routes/_authenticated/certificates.bulk'
 import { Route as AuthenticatedSettingsCertificatesRouteImport } from './routes/_authenticated/settings_.certificates'
+import { Route as ApiWebhooksProviderRouteImport } from './routes/api.webhooks.$provider'
 import { Route as AuthenticatedPlatformSchoolsSchoolIdRouteImport } from './routes/_authenticated/platform_.schools.$schoolId'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
@@ -110,6 +111,11 @@ const AuthenticatedSettingsCertificatesRoute =
     path: '/settings/certificates',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const ApiWebhooksProviderRoute = ApiWebhooksProviderRouteImport.update({
+  id: '/api/webhooks/$provider',
+  path: '/api/webhooks/$provider',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedPlatformSchoolsSchoolIdRoute =
   AuthenticatedPlatformSchoolsSchoolIdRouteImport.update({
     id: '/platform_/schools/$schoolId',
@@ -133,6 +139,7 @@ export interface FileRoutesByFullPath {
   '/certificate/$entryId': typeof AuthenticatedCertificateEntryIdRoute
   '/certificates/bulk': typeof AuthenticatedCertificatesBulkRoute
   '/settings/certificates': typeof AuthenticatedSettingsCertificatesRoute
+  '/api/webhooks/$provider': typeof ApiWebhooksProviderRoute
   '/platform/schools/$schoolId': typeof AuthenticatedPlatformSchoolsSchoolIdRoute
 }
 export interface FileRoutesByTo {
@@ -151,6 +158,7 @@ export interface FileRoutesByTo {
   '/certificate/$entryId': typeof AuthenticatedCertificateEntryIdRoute
   '/certificates/bulk': typeof AuthenticatedCertificatesBulkRoute
   '/settings/certificates': typeof AuthenticatedSettingsCertificatesRoute
+  '/api/webhooks/$provider': typeof ApiWebhooksProviderRoute
   '/platform/schools/$schoolId': typeof AuthenticatedPlatformSchoolsSchoolIdRoute
 }
 export interface FileRoutesById {
@@ -171,6 +179,7 @@ export interface FileRoutesById {
   '/_authenticated/certificate/$entryId': typeof AuthenticatedCertificateEntryIdRoute
   '/_authenticated/certificates/bulk': typeof AuthenticatedCertificatesBulkRoute
   '/_authenticated/settings_/certificates': typeof AuthenticatedSettingsCertificatesRoute
+  '/api/webhooks/$provider': typeof ApiWebhooksProviderRoute
   '/_authenticated/platform_/schools/$schoolId': typeof AuthenticatedPlatformSchoolsSchoolIdRoute
 }
 export interface FileRouteTypes {
@@ -191,6 +200,7 @@ export interface FileRouteTypes {
     | '/certificate/$entryId'
     | '/certificates/bulk'
     | '/settings/certificates'
+    | '/api/webhooks/$provider'
     | '/platform/schools/$schoolId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -209,6 +219,7 @@ export interface FileRouteTypes {
     | '/certificate/$entryId'
     | '/certificates/bulk'
     | '/settings/certificates'
+    | '/api/webhooks/$provider'
     | '/platform/schools/$schoolId'
   id:
     | '__root__'
@@ -228,6 +239,7 @@ export interface FileRouteTypes {
     | '/_authenticated/certificate/$entryId'
     | '/_authenticated/certificates/bulk'
     | '/_authenticated/settings_/certificates'
+    | '/api/webhooks/$provider'
     | '/_authenticated/platform_/schools/$schoolId'
   fileRoutesById: FileRoutesById
 }
@@ -238,6 +250,7 @@ export interface RootRouteChildren {
   ResetPasswordRoute: typeof ResetPasswordRoute
   ETokenRoute: typeof ETokenRoute
   VerifyCodeRoute: typeof VerifyCodeRoute
+  ApiWebhooksProviderRoute: typeof ApiWebhooksProviderRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -354,6 +367,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsCertificatesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/api/webhooks/$provider': {
+      id: '/api/webhooks/$provider'
+      path: '/api/webhooks/$provider'
+      fullPath: '/api/webhooks/$provider'
+      preLoaderRoute: typeof ApiWebhooksProviderRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/platform_/schools/$schoolId': {
       id: '/_authenticated/platform_/schools/$schoolId'
       path: '/platform/schools/$schoolId'
@@ -404,6 +424,7 @@ const rootRouteChildren: RootRouteChildren = {
   ResetPasswordRoute: ResetPasswordRoute,
   ETokenRoute: ETokenRoute,
   VerifyCodeRoute: VerifyCodeRoute,
+  ApiWebhooksProviderRoute: ApiWebhooksProviderRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

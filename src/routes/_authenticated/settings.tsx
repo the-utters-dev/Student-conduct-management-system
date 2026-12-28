@@ -17,6 +17,12 @@ import { uploadCertificateBranding, getCertificateBrandingUrl } from "@/lib/cert
 import { getSchoolBillingQuote, updateSchoolBilling } from "@/lib/fx.functions";
 import { SUPPORTED_BILLING_CURRENCIES, type BillingCurrency, type BillingMode } from "@/lib/fx";
 import {
+  createBillingCheckout,
+  getSchoolBillingReceipts,
+  getSchoolBillingStatus,
+} from "@/lib/billing.functions";
+import { PLAN_MONTH_DISCOUNTS, csvReceipt, pdfReceipt, planUsdAmount } from "@/lib/billing";
+import {
   listSchoolStaff,
   inviteSchoolStaff,
   createSchoolAccountWithoutEmail,
@@ -305,14 +311,29 @@ function BillingTab() {
   const { schoolId } = useAuth();
   const quoteFn = useServerFn(getSchoolBillingQuote);
   const updateFn = useServerFn(updateSchoolBilling);
+  const statusFn = useServerFn(getSchoolBillingStatus);
+  const checkoutFn = useServerFn(createBillingCheckout);
+  const receiptsFn = useServerFn(getSchoolBillingReceipts);
   const qc = useQueryClient();
   const [currency, setCurrency] = useState<BillingCurrency>("RWF");
   const [mode, setMode] = useState<BillingMode>("live");
   const [busy, setBusy] = useState(false);
+  const [provider, setProvider] = useState<"flutterwave" | "stripe">("flutterwave");
+  const [checkingOut, setCheckingOut] = useState<1 | 6 | 12 | null>(null);
 
   const quote = useQuery({
     queryKey: ["billing-quote", schoolId],
     queryFn: () => quoteFn({ data: { school_id: schoolId! } }),
+    enabled: Boolean(schoolId),
+  });
+  const status = useQuery({
+    queryKey: ["billing-status", schoolId],
+    queryFn: () => statusFn({ data: { school_id: schoolId! } }),
+    enabled: Boolean(schoolId),
+  });
+  const receipts = useQuery({
+    queryKey: ["billing-receipts", schoolId],
+    queryFn: () => receiptsFn({ data: { school_id: schoolId! } }),
     enabled: Boolean(schoolId),
   });
 
@@ -338,8 +359,53 @@ function BillingTab() {
     }
   }
 
+  async function startCheckout(planMonths: 1 | 6 | 12) {
+    if (!schoolId) return;
+    setCheckingOut(planMonths);
+    try {
+      const redirectUrl = `${window.location.origin}/settings`;
+      const result = await checkoutFn({
+        data: { school_id: schoolId, plan_months: planMonths, provider, redirect_url: redirectUrl },
+      });
+      if (result.checkoutUrl) window.location.assign(result.checkoutUrl);
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setCheckingOut(null);
+    }
+  }
+
+  function downloadText(name: string, content: string, type: string) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className="space-y-6">
+      {status.data && status.data.mode !== "active" && (
+        <div className={`rounded-2xl border p-4 ${status.data.mode === "read_only" ? "border-danger/30 bg-danger/10" : "border-warn/30 bg-warn/10"}`}>
+          <p className="font-semibold text-ink">
+            {status.data.mode === "read_only"
+              ? "Read-only billing mode"
+              : status.data.mode === "grace"
+                ? "Payment grace period"
+                : "Subscription renewal warning"}
+          </p>
+          <p className="mt-1 text-sm text-soft">
+            {status.data.mode === "read_only"
+              ? "Make a payment to restore editing access."
+              : status.data.mode === "grace"
+                ? "Your grace period is active. Renew now to avoid read-only mode."
+                : "Renew within 7 days to keep uninterrupted access."}
+          </p>
+        </div>
+      )}
+      <div className="grid gap-6 lg:grid-cols-2">
       <form onSubmit={saveBilling} className={`${panel} space-y-4`}>
         <h3 className="font-display text-lg font-bold text-ink">Billing currency</h3>
         <label className="block text-xs font-semibold text-soft">
@@ -380,6 +446,80 @@ function BillingTab() {
             <p className="text-xs text-faint">Source: {quote.data.rateSource}</p>
           </div>
         ) : null}
+      </div>
+      </div>
+
+      <div className={panel}>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h3 className="font-display text-lg font-bold text-ink">Subscription plans</h3>
+            <p className="mt-1 text-sm text-soft">USD $5.00 per month with optional term discounts.</p>
+          </div>
+          <label className="text-xs font-semibold text-soft">
+            Payment method
+            <select className={`${inp} mt-1`} value={provider} onChange={(e) => setProvider(e.target.value as "flutterwave" | "stripe")}>
+              <option value="flutterwave">Flutterwave Mobile Money</option>
+              <option value="stripe">Stripe Card</option>
+            </select>
+          </label>
+        </div>
+        <div className="mt-4 grid gap-3 md:grid-cols-3">
+          {([1, 6, 12] as const).map((months) => {
+            const discount = PLAN_MONTH_DISCOUNTS[months];
+            const usd = planUsdAmount(months, discount);
+            const localAmount = quote.data ? quote.data.rate * usd : usd;
+            return (
+              <div key={months} className="rounded-2xl border border-hairline bg-glass-bright p-4">
+                <p className="font-semibold text-ink">{months} month{months === 1 ? "" : "s"}</p>
+                <p className="mt-2 text-xl font-bold text-ink">${usd.toFixed(2)} USD</p>
+                {quote.data && <p className="text-sm text-soft">{quote.data.currency} {Math.round(localAmount).toLocaleString()}</p>}
+                {discount > 0 && <p className="mt-1 text-xs text-ok">{discount}% term discount</p>}
+                <button type="button" className={`${btn} mt-4 w-full`} disabled={checkingOut !== null} onClick={() => startCheckout(months)}>
+                  {checkingOut === months ? "Opening..." : "Subscribe"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {status.data && (
+        <div className={panel}>
+          <h3 className="font-display text-lg font-bold text-ink">Prepaid credit countdown</h3>
+          <p className="mt-2 text-2xl font-bold text-ink">{status.data.remainingDays.toFixed(0)} days</p>
+          <p className="text-sm text-soft">${status.data.balanceUsd.toFixed(2)} USD credit remaining</p>
+        </div>
+      )}
+
+      <div className={panel}>
+        <h3 className="font-display text-lg font-bold text-ink">Payment receipts</h3>
+        {receipts.data?.length ? (
+          <div className="mt-4 space-y-3">
+            {receipts.data.map((receipt: {
+              receiptId: string;
+              paidAt: string;
+              schoolName: string;
+              currency: string;
+              billingAmount: number;
+              usdAmount: number;
+              fxRate: number;
+              fxSource: string;
+              provider: string;
+              reference: string;
+            }) => (
+              <div key={receipt.receiptId} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-glass-bright p-3">
+                <div>
+                  <p className="text-sm font-semibold text-ink">{receipt.receiptId.slice(0, 8)}</p>
+                  <p className="text-xs text-soft">{receipt.billingAmount.toLocaleString()} {receipt.currency} - {receipt.provider}</p>
+                </div>
+                <div className="flex gap-2">
+                  <button type="button" className="rounded-xl px-3 py-2 text-xs font-semibold text-soft ring-1 ring-hairline" onClick={() => downloadText(`receipt-${receipt.receiptId}.csv`, csvReceipt(receipt), "text/csv")}>CSV</button>
+                  <button type="button" className="rounded-xl px-3 py-2 text-xs font-semibold text-soft ring-1 ring-hairline" onClick={() => downloadText(`receipt-${receipt.receiptId}.pdf`, pdfReceipt(receipt), "application/pdf")}>PDF</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : <p className="mt-3 text-sm text-soft">No receipts yet.</p>}
       </div>
     </div>
   );
