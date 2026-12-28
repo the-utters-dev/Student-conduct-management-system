@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient, useMutation, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
@@ -54,6 +54,9 @@ export const Route = createFileRoute("/_authenticated/settings")({
       { name: "twitter:card", content: "summary" },
     ],
   }),
+  validateSearch: (search: Record<string, unknown>) => ({
+    tab: typeof search["tab"] === "string" ? search["tab"] : undefined,
+  }),
   component: SettingsPage,
 });
 
@@ -63,6 +66,21 @@ const btn = "rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-on-brand s
 
 function SettingsPage() {
   const { isSchoolDirector, can, isPlatformAdmin, schoolId } = useAuth();
+  const search = Route.useSearch();
+  const tab = search["tab"];
+  const navigate = useNavigate();
+  const validTabs = new Set([
+    "profile",
+    "appearance",
+    "system",
+    "calendar",
+    "billing",
+    "offences",
+    "categories",
+    "certificates",
+    "staff",
+  ]);
+  const activeTab = typeof tab === "string" && validTabs.has(tab) ? tab : "profile";
   // The platform owner only gets school tabs while viewing a school (support view).
   const hasSchool = !isPlatformAdmin || Boolean(schoolId);
   const showSystem = hasSchool;
@@ -77,8 +95,12 @@ function SettingsPage() {
           "Open school view").
         </p>
       )}
-      <Tabs defaultValue="profile">
-        <TabsList className="mb-4 flex-wrap">
+      <Tabs
+        value={activeTab}
+        onValueChange={(nextTab) => navigate({ to: "/settings", search: { tab: nextTab } })}
+      >
+        <div className="mb-4 max-w-full overflow-x-auto">
+        <TabsList className="inline-flex w-max flex-nowrap">
           <TabsTrigger value="profile">Profile & Avatar</TabsTrigger>
           <TabsTrigger value="appearance">Appearance</TabsTrigger>
           {showSystem && <TabsTrigger value="system">System Preferences</TabsTrigger>}
@@ -89,6 +111,7 @@ function SettingsPage() {
           {isSchoolDirector && <TabsTrigger value="certificates">Certificates</TabsTrigger>}
           {isSchoolDirector && <TabsTrigger value="staff">Staff & Roles</TabsTrigger>}
         </TabsList>
+        </div>
         <TabsContent value="profile"><ProfileTab /></TabsContent>
         <TabsContent value="appearance"><AppearanceTab /></TabsContent>
         {showSystem && <TabsContent value="system"><SystemTab /></TabsContent>}

@@ -180,7 +180,7 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
     else if (parentPath === "/conduct-actions") navigate({ to: "/conduct-actions" });
     else if (parentPath === "/reports") navigate({ to: "/reports" });
     else if (parentPath === "/audit-logs") navigate({ to: "/audit-logs" });
-    else if (parentPath === "/settings") navigate({ to: "/settings" });
+    else if (parentPath === "/settings") navigate({ to: "/settings", search: { tab: "profile" } });
     else if (parentPath === "/platform") navigate({ to: "/platform" });
     else navigate({ to: "/" });
   };
@@ -191,7 +191,7 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
     ? [{ label: "Camera entry", to: "/conduct-actions", icon: Camera, hash: "camera" }]
     : isDirectorRole
       ? [
-          { label: "Billing & plan", to: "/settings", icon: Building2, hash: undefined },
+          { label: "Billing & plan", to: "/settings", icon: Building2, search: { tab: "billing" }, hash: undefined },
           { label: "Compliance", to: "/audit-logs", icon: ClipboardCheck, hash: undefined },
         ]
       : isPlatformAdmin
@@ -254,7 +254,7 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
       )}
 
       <div className="relative mx-auto flex min-h-screen max-w-[1440px] gap-3 p-3 pb-20 md:gap-4 md:p-4 md:pb-4 xl:gap-6 xl:p-6">
-        <aside className={`${railCollapsed ? "md:w-20" : "md:w-56 xl:w-64"} hidden shrink-0 rounded-lg border border-glass-line bg-glass shadow-panel backdrop-blur-2xl md:block transition-[width] duration-200`}>
+        <aside className={`${railCollapsed ? "md:w-20" : "md:w-56 xl:w-64"} hidden shrink-0 rounded-lg border border-glass-line bg-glass shadow-panel backdrop-blur-2xl md:sticky md:top-4 md:block md:h-[calc(100vh-2rem)] md:overflow-y-auto xl:top-6 xl:h-[calc(100vh-3rem)] transition-[width] duration-200`}>
           <button
             type="button"
             onClick={() => setRailCollapsed((collapsed) => !collapsed)}
@@ -403,6 +403,7 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
                       key={action.label}
                       to={action.to}
                       {...(action.hash ? { hash: action.hash } : {})}
+                      {...("search" in action ? { search: action.search } : {})}
                       className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-brand/20 bg-brand/10 px-3 py-2 text-xs font-semibold text-brand"
                     >
                       <ActionIcon size={15} aria-hidden="true" />

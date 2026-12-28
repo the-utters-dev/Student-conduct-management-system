@@ -153,7 +153,7 @@ function StudentsPage() {
   const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const selectCls =
-    "rounded-2xl bg-glass-bright px-3 py-2 text-sm text-body ring-1 ring-hairline outline-none";
+    "shrink-0 rounded-2xl bg-glass-bright px-3 py-2 text-sm text-body ring-1 ring-hairline outline-none";
 
   return (
     <DashboardShell
@@ -161,7 +161,7 @@ function StudentsPage() {
       dateLine={`Student registry · ${school?.school_name ?? "School"}`}
     >
       <div className="rounded-3xl border border-glass-line bg-glass p-6 shadow-panel backdrop-blur-2xl">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-xl font-bold text-ink">Student registry</h2>
             <p className="mt-1 text-[12px] text-soft">
@@ -170,8 +170,8 @@ function StudentsPage() {
                 : `${filtered.length} of ${data?.length ?? 0} students`}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-2 rounded-2xl bg-glass-bright px-3 py-2 ring-1 ring-hairline">
+          <div className="flex max-w-full items-center gap-2 overflow-x-auto pb-1 lg:shrink-0">
+            <div className="flex shrink-0 items-center gap-2 rounded-2xl bg-glass-bright px-3 py-2 ring-1 ring-hairline">
               <span className="text-sm text-faint">⌕</span>
               <input
                 value={search}
@@ -199,7 +199,7 @@ function StudentsPage() {
             {role && (
               <button
                 onClick={() => setPromoting(true)}
-                className="rounded-2xl bg-glass-bright px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline"
+                className="shrink-0 rounded-2xl bg-glass-bright px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline"
               >
                 Academic Progression
               </button>
@@ -207,7 +207,7 @@ function StudentsPage() {
             {canRollover && (
               <button
                 onClick={() => setRollingOver(true)}
-                className="rounded-2xl bg-glass-bright px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline"
+                className="shrink-0 rounded-2xl bg-glass-bright px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline"
               >
                 Year-end Rollover
               </button>
@@ -215,7 +215,7 @@ function StudentsPage() {
             {role && (
               <button
                 onClick={() => setAdding(true)}
-                className="rounded-2xl bg-brand px-4 py-2 text-sm font-semibold text-on-brand shadow-brand-glow"
+                className="shrink-0 rounded-2xl bg-brand px-4 py-2 text-sm font-semibold text-on-brand shadow-brand-glow"
               >
                 + Add Student
               </button>

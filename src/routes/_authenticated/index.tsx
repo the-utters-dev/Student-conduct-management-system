@@ -193,7 +193,7 @@ function Dashboard() {
           <p className="text-sm font-semibold text-warn">
             {activeTerm.name} ended on {new Date(activeTerm.end_date).toLocaleDateString("en-GB")}.
             {" "}
-            <Link to="/settings" className="underline">
+            <Link to="/settings" search={{ tab: "profile" }} className="underline">
               Activate the next term in Settings
             </Link>
             .
