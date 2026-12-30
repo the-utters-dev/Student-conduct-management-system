@@ -15,9 +15,10 @@ import { removeWhiteBackground, fileToDataUrl } from "@/lib/image-transparency";
 import { SignaturePad } from "@/components/SignaturePad";
 import { uploadCertificateBranding, getCertificateBrandingUrl } from "@/lib/certificate.functions";
 import { getSchoolBillingQuote, updateSchoolBilling } from "@/lib/fx.functions";
-import { SUPPORTED_BILLING_CURRENCIES, type BillingCurrency, type BillingMode } from "@/lib/fx";
+import { SUPPORTED_BILLING_CURRENCIES, convertUsdToBilling, type BillingCurrency, type BillingMode } from "@/lib/fx";
 import {
   createBillingCheckout,
+  getManualPaymentInstructions,
   getSchoolBillingReceipts,
   getSchoolBillingStatus,
 } from "@/lib/billing.functions";
@@ -56,6 +57,7 @@ export const Route = createFileRoute("/_authenticated/settings")({
   }),
   validateSearch: (search: Record<string, unknown>) => ({
     tab: typeof search["tab"] === "string" ? search["tab"] : undefined,
+    ...(typeof search["checkout"] === "string" ? { checkout: search["checkout"] } : {}),
   }),
   component: SettingsPage,
 });
@@ -332,17 +334,22 @@ function AppearanceTab() {
 
 function BillingTab() {
   const { schoolId } = useAuth();
+  const search = Route.useSearch();
   const quoteFn = useServerFn(getSchoolBillingQuote);
   const updateFn = useServerFn(updateSchoolBilling);
   const statusFn = useServerFn(getSchoolBillingStatus);
   const checkoutFn = useServerFn(createBillingCheckout);
+  const instructionsFn = useServerFn(getManualPaymentInstructions);
   const receiptsFn = useServerFn(getSchoolBillingReceipts);
   const qc = useQueryClient();
   const [currency, setCurrency] = useState<BillingCurrency>("RWF");
   const [mode, setMode] = useState<BillingMode>("live");
   const [busy, setBusy] = useState(false);
-  const [provider, setProvider] = useState<"flutterwave" | "stripe">("flutterwave");
-  const [checkingOut, setCheckingOut] = useState<1 | 6 | 12 | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<
+    "flutterwave_mobile_money" | "flutterwave_card" | "stripe_card" | "manual_bank"
+  >("flutterwave_mobile_money");
+  const [planMonths, setPlanMonths] = useState<1 | 6 | 12>(1);
+  const [checkingOut, setCheckingOut] = useState(false);
 
   const quote = useQuery({
     queryKey: ["billing-quote", schoolId],
@@ -353,6 +360,13 @@ function BillingTab() {
     queryKey: ["billing-status", schoolId],
     queryFn: () => statusFn({ data: { school_id: schoolId! } }),
     enabled: Boolean(schoolId),
+    refetchInterval: (query) => query.state.data?.mode === "read_only" ? 10_000 : false,
+    refetchOnWindowFocus: true,
+  });
+  const bankInstructions = useQuery({
+    queryKey: ["manual-payment-instructions", schoolId],
+    queryFn: () => instructionsFn({ data: { school_id: schoolId! } }),
+    enabled: Boolean(schoolId && paymentMethod === "manual_bank"),
   });
   const receipts = useQuery({
     queryKey: ["billing-receipts", schoolId],
@@ -366,6 +380,20 @@ function BillingTab() {
       setMode(quote.data.billingMode);
     }
   }, [quote.data]);
+
+  useEffect(() => {
+    if (search.checkout === "success" || search.checkout === "returned") {
+      toast.success(search.checkout === "success"
+        ? "Payment completed; confirming your renewed access."
+        : "Returned from checkout; checking payment confirmation.");
+      void Promise.all([
+        qc.invalidateQueries({ queryKey: ["billing-status", schoolId] }),
+        qc.invalidateQueries({ queryKey: ["billing-receipts", schoolId] }),
+      ]);
+    } else if (search.checkout === "cancelled") {
+      toast.info("Checkout was cancelled. You can choose a payment method and try again.");
+    }
+  }, [search.checkout, qc, schoolId]);
 
   async function saveBilling(e: React.FormEvent) {
     e.preventDefault();
@@ -383,18 +411,25 @@ function BillingTab() {
   }
 
   async function startCheckout(planMonths: 1 | 6 | 12) {
-    if (!schoolId) return;
-    setCheckingOut(planMonths);
+    if (!schoolId || paymentMethod === "manual_bank") return;
+    setCheckingOut(true);
     try {
-      const redirectUrl = `${window.location.origin}/settings`;
+      const redirectUrl = `${window.location.origin}/settings?tab=billing&checkout=returned`;
+      const provider = paymentMethod === "stripe_card" ? "stripe" : "flutterwave";
       const result = await checkoutFn({
-        data: { school_id: schoolId, plan_months: planMonths, provider, redirect_url: redirectUrl },
+        data: {
+          school_id: schoolId,
+          plan_months: planMonths,
+          provider,
+          payment_method: paymentMethod,
+          redirect_url: redirectUrl,
+        },
       });
       if (result.checkoutUrl) window.location.assign(result.checkoutUrl);
     } catch (error) {
       toast.error((error as Error).message);
     } finally {
-      setCheckingOut(null);
+      setCheckingOut(false);
     }
   }
 
@@ -473,36 +508,107 @@ function BillingTab() {
       </div>
 
       <div className={panel}>
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h3 className="font-display text-lg font-bold text-ink">Subscription plans</h3>
-            <p className="mt-1 text-sm text-soft">USD $5.00 per month with optional term discounts.</p>
-          </div>
-          <label className="text-xs font-semibold text-soft">
-            Payment method
-            <select className={`${inp} mt-1`} value={provider} onChange={(e) => setProvider(e.target.value as "flutterwave" | "stripe")}>
-              <option value="flutterwave">Flutterwave Mobile Money</option>
-              <option value="stripe">Stripe Card</option>
-            </select>
-          </label>
+        <div>
+          <h3 className="font-display text-lg font-bold text-ink">Renew or extend your subscription</h3>
+          <p className="mt-1 text-sm text-soft">Select a payment method and term. Your final amount is shown in the school billing currency using the current saved FX rate.</p>
         </div>
-        <div className="mt-4 grid gap-3 md:grid-cols-3">
-          {([1, 6, 12] as const).map((months) => {
-            const discount = PLAN_MONTH_DISCOUNTS[months];
-            const usd = planUsdAmount(months, discount);
-            const localAmount = quote.data ? quote.data.rate * usd : usd;
-            return (
-              <div key={months} className="rounded-2xl border border-hairline bg-glass-bright p-4">
-                <p className="font-semibold text-ink">{months} month{months === 1 ? "" : "s"}</p>
-                <p className="mt-2 text-xl font-bold text-ink">${usd.toFixed(2)} USD</p>
-                {quote.data && <p className="text-sm text-soft">{quote.data.currency} {Math.round(localAmount).toLocaleString()}</p>}
-                {discount > 0 && <p className="mt-1 text-xs text-ok">{discount}% term discount</p>}
-                <button type="button" className={`${btn} mt-4 w-full`} disabled={checkingOut !== null} onClick={() => startCheckout(months)}>
-                  {checkingOut === months ? "Opening..." : "Subscribe"}
-                </button>
-              </div>
-            );
-          })}
+        <fieldset className="mt-4">
+          <legend className="mb-2 text-xs font-semibold text-soft">Payment method</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {([
+              ["flutterwave_mobile_money", "Flutterwave · Mobile Money"],
+              ["flutterwave_card", "Flutterwave · Card"],
+              ["stripe_card", "Stripe · Card"],
+              ["manual_bank", "Manual · Bank transfer"],
+            ] as const).map(([value, label]) => (
+              <label key={value} className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-sm font-semibold ${paymentMethod === value ? "border-brand bg-brand/10 text-ink" : "border-hairline bg-glass-bright text-soft"}`}>
+                <input
+                  type="radio"
+                  name="billing-payment-method"
+                  value={value}
+                  checked={paymentMethod === value}
+                  onChange={() => setPaymentMethod(value)}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <label className="mt-4 block max-w-sm text-xs font-semibold text-soft">
+          Subscription term
+          <select className={`${inp} mt-1`} value={planMonths} onChange={(event) => setPlanMonths(Number(event.target.value) as 1 | 6 | 12)}>
+            <option value={1}>1 month · no discount</option>
+            <option value={6}>6 months · 5% discount</option>
+            <option value={12}>12 months · 10% discount</option>
+          </select>
+        </label>
+
+        {(() => {
+          const discount = PLAN_MONTH_DISCOUNTS[planMonths];
+          const amountUsd = planUsdAmount(planMonths, discount);
+          const localAmount = quote.data
+            ? convertUsdToBilling(amountUsd, quote.data.currency, quote.data.rate)
+            : null;
+          return (
+            <div className="mt-4 rounded-2xl border border-hairline bg-glass-bright p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-faint">Selected term price</p>
+              <p className="mt-1 text-2xl font-bold text-ink">${amountUsd.toFixed(2)} USD</p>
+              {quote.isLoading ? (
+                <p className="mt-1 text-sm text-soft">Loading exchange rate…</p>
+              ) : quote.error ? (
+                <p role="alert" className="mt-1 text-sm text-danger">{(quote.error as Error).message}</p>
+              ) : quote.data && localAmount !== null ? (
+                <>
+                  <p className="mt-1 text-lg font-semibold text-ink">{localAmount.toLocaleString()} {quote.data.currency}</p>
+                  <p className="mt-1 text-xs text-soft">1 USD = {quote.data.rate.toLocaleString()} {quote.data.currency} · {quote.data.rateSource}</p>
+                  <p className="mt-1 text-xs text-faint">
+                    FX rate captured with checkout. {discount > 0 ? `${discount}% term discount applied. ` : ""}
+                    Any eligible active-plan upgrade proration is calculated in secure checkout.
+                  </p>
+                </>
+              ) : <p className="mt-1 text-sm text-soft">The current FX quote is not available.</p>}
+            </div>
+          );
+        })()}
+
+        {paymentMethod === "manual_bank" ? (
+          <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/10 p-4">
+            <h4 className="font-semibold text-ink">Manual / bank transfer instructions</h4>
+            {bankInstructions.isLoading ? (
+              <p className="mt-2 text-sm text-soft">Loading payment instructions...</p>
+            ) : bankInstructions.error ? (
+              <p role="alert" className="mt-2 text-sm text-danger">{(bankInstructions.error as Error).message}</p>
+            ) : (
+              <p className="mt-2 whitespace-pre-line text-sm text-ink">{bankInstructions.data?.instructions}</p>
+            )}
+            <p className="mt-2 text-xs text-soft">School access remains paused until the transfer is verified and recorded by the platform administrator.</p>
+            <button
+              type="button"
+              className="mt-3 rounded-xl px-4 py-2 text-sm font-semibold text-ink ring-1 ring-hairline"
+              onClick={() => void navigator.clipboard.writeText(bankInstructions.data?.instructions ?? "")
+                .then(() => toast.success("Transfer instructions copied"))
+                .catch(() => toast.error("Clipboard access is unavailable."))}
+              disabled={!bankInstructions.data?.instructions}
+            >
+              Copy bank instructions
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className={`${btn} mt-4 w-full sm:w-auto`}
+            disabled={checkingOut || !schoolId || !quote.data}
+            onClick={() => startCheckout(planMonths)}
+          >
+            {checkingOut
+              ? "Opening secure checkout..."
+              : "Continue to secure checkout"}
+          </button>
+        )}
+
+        <div className="mt-3">
+          <p className="text-xs text-faint">Payments are confirmed by the provider webhook. This page checks your subscription status automatically after returning from checkout.</p>
         </div>
       </div>
 

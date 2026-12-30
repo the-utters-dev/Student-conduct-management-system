@@ -106,6 +106,7 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const locationSearch = useRouterState({ select: (s) => s.location.search });
   const navigate = useNavigate();
   const { profile, school: tenantSchool, role, scope, isDisciplineStaff, isPlatformAdmin, supportView, tenancyEnabled, schoolId, can, roleLabel, signOut } = useAuth();
   const statusFn = useServerFn(getSchoolBillingStatus);
@@ -113,7 +114,13 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
     queryKey: ["billing-status", schoolId],
     queryFn: () => statusFn({ data: { school_id: schoolId! } }),
     enabled: Boolean(schoolId),
+    refetchInterval: (query) => query.state.data?.mode === "read_only" ? 10_000 : false,
+    refetchOnWindowFocus: true,
   });
+  const isBillingDestination =
+    pathname === "/settings" &&
+    (locationSearch as { tab?: string }).tab === "billing" &&
+    (role === "school_director" || role === "school_leader");
   const needsSchoolPick = isPlatformAdmin && !supportView && tenancyEnabled && SCHOOL_PAGES.has(pathname);
   const navItems = NAV_ITEMS.filter(
     (i) =>
@@ -129,9 +136,9 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
       ? "Your account is waiting for your school to activate it. A School Director will assign you a role and school."
       : !schoolId
         ? "Your account isn't linked to a school yet. Ask your platform administrator to assign you."
-        : tenantSchool && tenantSchool.status !== "active"
+        : tenantSchool && tenantSchool.status !== "active" && !isBillingDestination
           ? `${tenantSchool.name}'s subscription is ${tenantSchool.status}. Contact your platform administrator to restore access.`
-          : billingStatus.data?.mode === "read_only"
+          : billingStatus.data?.mode === "read_only" && !isBillingDestination
             ? "Your school is in read-only billing mode. Renew the subscription to restore editing access."
           : null
     : null;
@@ -440,6 +447,16 @@ export function DashboardShell({ greeting, dateLine, children }: DashboardShellP
             <div className="rounded-3xl border border-glass-line bg-glass p-10 shadow-panel backdrop-blur-2xl">
               <h2 className="font-display text-2xl font-bold text-ink">Access paused</h2>
               <p className="mt-2 max-w-md text-sm text-soft">{blocked}</p>
+              {(role === "school_director" || role === "school_leader") &&
+                billingStatus.data?.mode === "read_only" && (
+                  <Link
+                    to="/settings"
+                    search={{ tab: "billing" }}
+                    className="mt-4 inline-flex rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-on-brand"
+                  >
+                    Open billing and renew
+                  </Link>
+                )}
             </div>
           ) : needsSchoolPick ? (
             <SchoolPicker />

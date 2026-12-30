@@ -22,3 +22,13 @@ cd <repository-name>
 npm i
 npm run dev
 ```
+
+## Billing renewal configuration
+
+Configure payment credentials only in the server environment; do not expose them through `VITE_*` variables:
+
+- Flutterwave Mobile Money and Card: `FLUTTERWAVE_SECRET_KEY` and `FLUTTERWAVE_WEBHOOK_SECRET`.
+- Stripe Card: `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.
+- Optional Manual / Bank Transfer instructions: `BANK_TRANSFER_INSTRUCTIONS`. When unset, School Directors are asked to contact the platform administrator. Access remains paused until a verified payment is recorded.
+
+Point provider webhooks to `/api/webhooks/flutterwave` and `/api/webhooks/stripe`. After deploying this update, Wix should rerun the idempotent `supabase/p11-automated-billing.sql` script so the payment-method constraint accepts Flutterwave Card receipts.

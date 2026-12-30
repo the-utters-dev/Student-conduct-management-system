@@ -68,17 +68,38 @@ export const getSchoolBillingStatus = createServerFn({ method: "GET" })
     };
   });
 
+export const getManualPaymentInstructions = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: { school_id: string }) => {
+    if (!UUID.test(d.school_id)) throw new Error("Invalid school ID.");
+    return d;
+  })
+  .handler(async ({ data, context }) => {
+    await requireSchoolAccess(context as never, data.school_id);
+    return {
+      instructions: process.env["BANK_TRANSFER_INSTRUCTIONS"]?.trim() ||
+        "Contact your platform administrator for the school bank-transfer details. Include your school name and selected subscription term as the payment reference. Access will remain paused until the payment is verified and recorded.",
+    };
+  });
+
 export const createBillingCheckout = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: {
     school_id: string;
     plan_months: BillingPlanMonths;
     provider: BillingProvider;
+    payment_method: "flutterwave_mobile_money" | "flutterwave_card" | "stripe_card";
     redirect_url: string;
   }) => {
     if (!UUID.test(d.school_id)) throw new Error("Invalid school ID.");
     if (![1, 6, 12].includes(d.plan_months)) throw new Error("Invalid plan.");
     if (!["flutterwave", "stripe"].includes(d.provider)) throw new Error("Invalid payment provider.");
+    if (!["flutterwave_mobile_money", "flutterwave_card", "stripe_card"].includes(d.payment_method)) {
+      throw new Error("Invalid payment method.");
+    }
+    if ((d.provider === "stripe") !== (d.payment_method === "stripe_card")) {
+      throw new Error("The selected payment method and provider do not match.");
+    }
     return d;
   })
   .handler(async ({ data, context }) => {
@@ -98,11 +119,12 @@ export const createBillingCheckout = createServerFn({ method: "POST" })
     const fxRate = school.billing_mode === "fixed" && Number(school.fx_lock_rate) > 0
       ? Number(school.fx_lock_rate)
       : resolved.rate;
-    const { data: existing } = await admin
+    const { data: existing, error: subscriptionError } = await admin
       .from("billing_subscriptions")
       .select("plan_months, started_at, current_period_start")
       .eq("school_id", data.school_id)
       .maybeSingle();
+    if (subscriptionError) throw new Error(`Could not load the current subscription: ${subscriptionError.message}`);
 
     const fullUsd = planUsdAmount(data.plan_months, PLAN_MONTH_DISCOUNTS[data.plan_months]);
     const proration = existing && data.plan_months > existing.plan_months
@@ -143,6 +165,7 @@ export const createBillingCheckout = createServerFn({ method: "POST" })
         full_plan_usd: fullUsd,
         prorated_usd: amountUsd,
         remaining_cycle_usd: proration.remainingCycleUsd,
+        payment_method: data.payment_method,
       },
     });
     if (intentError) throw new Error(intentError.message);
@@ -151,7 +174,10 @@ export const createBillingCheckout = createServerFn({ method: "POST" })
     let providerIntentId: string | null = null;
     if (data.provider === "flutterwave") {
       const secret = process.env["FLUTTERWAVE_SECRET_KEY"];
-      if (!secret) throw new Error("Flutterwave is not configured on the server.");
+      if (!secret) {
+        await admin.from("payment_intents").update({ status: "failed" }).eq("provider", data.provider).eq("intent_key", intentKey);
+        throw new Error("Flutterwave is not configured on the server.");
+      }
       const redirectUrl = new URL(data.redirect_url, "http://localhost");
       const response = await fetch("https://api.flutterwave.com/v3/payments", {
         method: "POST",
@@ -160,6 +186,9 @@ export const createBillingCheckout = createServerFn({ method: "POST" })
           tx_ref: intentKey,
           amount: billingAmount,
           currency,
+          payment_options: data.payment_method === "flutterwave_mobile_money"
+            ? "mobilemoneyrwanda"
+            : "card",
           redirect_url: redirectUrl.toString(),
           customer: { email: "billing@scdms.local", name: school.name },
           customizations: { title: "SCDMS Subscription", description: `${data.plan_months}-month plan` },
@@ -174,13 +203,17 @@ export const createBillingCheckout = createServerFn({ method: "POST" })
       checkoutUrl = payload.data.link;
     } else {
       const secret = process.env["STRIPE_SECRET_KEY"];
-      if (!secret) throw new Error("Stripe is not configured on the server.");
+      if (!secret) {
+        await admin.from("payment_intents").update({ status: "failed" }).eq("provider", data.provider).eq("intent_key", intentKey);
+        throw new Error("Stripe is not configured on the server.");
+      }
       const successUrl = new URL(data.redirect_url, "http://localhost");
       successUrl.searchParams.set("checkout", "success");
       const cancelUrl = new URL(data.redirect_url, "http://localhost");
       cancelUrl.searchParams.set("checkout", "cancelled");
       const body = new URLSearchParams({
         mode: "payment",
+        "payment_method_types[0]": "card",
         success_url: successUrl.toString(),
         cancel_url: cancelUrl.toString(),
         "line_items[0][quantity]": "1",
@@ -204,11 +237,14 @@ export const createBillingCheckout = createServerFn({ method: "POST" })
       checkoutUrl = payload.url;
       providerIntentId = payload.id ?? null;
     }
-    await admin.from("payment_intents").update({
+    const { error: checkoutUpdateError } = await admin.from("payment_intents").update({
       checkout_url: checkoutUrl,
       provider_intent_id: providerIntentId,
       status: "processing",
     }).eq("provider", data.provider).eq("intent_key", intentKey);
+    if (checkoutUpdateError) {
+      throw new Error(`Checkout was created, but its payment intent could not be saved: ${checkoutUpdateError.message}`);
+    }
 
     return {
       intentKey,
@@ -240,30 +276,89 @@ export async function applyPaidBillingIntent(params: {
   if (!intent) throw new Error("Unknown payment intent.");
   if (intent.status === "paid") return { alreadyPaid: true, intent };
 
-  const { data: school } = await admin
+  const { data: school, error: schoolError } = await admin
     .from("schools")
     .select("paid_until")
     .eq("id", intent.school_id)
     .maybeSingle();
-  const existingPaidUntil = school?.paid_until ? new Date(`${school.paid_until}T23:59:59.000Z`) : null;
-  const periodStart = existingPaidUntil && existingPaidUntil.getTime() > Date.now()
-    ? existingPaidUntil
-    : new Date();
-  const periodEnd = new Date(periodStart);
-  periodEnd.setUTCMonth(periodEnd.getUTCMonth() + Number(intent.plan_months));
-  const paidUntil = periodEnd.toISOString().slice(0, 10);
+  if (schoolError) throw new Error(`Could not load school billing status: ${schoolError.message}`);
+  if (!school) throw new Error("The school for this payment no longer exists.");
 
-  const { data: ledger } = await admin
+  const metadata = { ...(intent.metadata ?? {}) } as Record<string, unknown>;
+  let periodStart: Date;
+  let periodEnd: Date;
+  let paidUntil: string;
+  if (typeof metadata["renewal_period_start"] === "string" &&
+      typeof metadata["renewal_period_end"] === "string" &&
+      typeof metadata["renewal_paid_until"] === "string") {
+    periodStart = new Date(metadata["renewal_period_start"]);
+    periodEnd = new Date(metadata["renewal_period_end"]);
+    paidUntil = metadata["renewal_paid_until"];
+  } else {
+    const existingPaidUntil = school?.paid_until
+      ? new Date(`${school.paid_until}T23:59:59.000Z`)
+      : null;
+    periodStart = existingPaidUntil && existingPaidUntil.getTime() > Date.now()
+      ? existingPaidUntil
+      : new Date();
+    periodEnd = new Date(periodStart);
+    periodEnd.setUTCMonth(periodEnd.getUTCMonth() + Number(intent.plan_months));
+    paidUntil = periodEnd.toISOString().slice(0, 10);
+    metadata["renewal_period_start"] = periodStart.toISOString();
+    metadata["renewal_period_end"] = periodEnd.toISOString();
+    metadata["renewal_paid_until"] = paidUntil;
+    const { error: metadataError } = await admin
+      .from("payment_intents")
+      .update({ metadata })
+      .eq("id", intent.id);
+    if (metadataError) throw new Error(`Could not save the renewal period: ${metadataError.message}`);
+  }
+
+  const { data: existingLedger, error: existingLedgerError } = await admin
+    .from("credit_ledger")
+    .select("balance_after_usd")
+    .eq("school_id", intent.school_id)
+    .eq("reference_type", "payment_intent")
+    .eq("reference_id", intent.id)
+    .maybeSingle();
+  if (existingLedgerError) throw new Error(`Could not verify the payment ledger: ${existingLedgerError.message}`);
+
+  let balanceUsd: number;
+  if (existingLedger) {
+    balanceUsd = Number(existingLedger.balance_after_usd);
+  } else {
+    const { data: ledger, error: ledgerError } = await admin
     .from("credit_ledger")
     .select("balance_after_usd")
     .eq("school_id", intent.school_id)
     .order("created_at", { ascending: false })
     .limit(1);
-  const previousBalance = Number(ledger?.[0]?.balance_after_usd ?? 0);
-  const balanceUsd = previousBalance + Number(intent.amount_usd);
-  const remainingDays = (balanceUsd / 5) * 30;
+    if (ledgerError) throw new Error(`Could not load the current credit balance: ${ledgerError.message}`);
+    const previousBalance = Number(ledger?.[0]?.balance_after_usd ?? 0);
+    balanceUsd = previousBalance + Number(intent.amount_usd);
+    const remainingDays = (balanceUsd / 5) * 30;
+    const { error: creditError } = await admin.from("credit_ledger").insert({
+      school_id: intent.school_id,
+      entry_type: "top_up",
+      amount_usd: intent.amount_usd,
+      balance_after_usd: balanceUsd,
+      remaining_days: remainingDays,
+      billing_currency: intent.billing_currency,
+      billing_amount: intent.billing_amount,
+      fx_rate_locked: intent.fx_rate_locked,
+      fx_snapshot: intent.fx_snapshot,
+      reference_type: "payment_intent",
+      reference_id: intent.id,
+      metadata: {
+        provider,
+        provider_intent_id: params.providerIntentId ?? null,
+        reference: params.reference,
+      },
+    });
+    if (creditError) throw new Error(`Could not add payment credit: ${creditError.message}`);
+  }
 
-  await admin.from("billing_subscriptions").upsert({
+  const { error: subscriptionError } = await admin.from("billing_subscriptions").upsert({
     school_id: intent.school_id,
     plan_months: intent.plan_months,
     status: "active",
@@ -274,43 +369,60 @@ export async function applyPaidBillingIntent(params: {
     discount_percent: PLAN_MONTH_DISCOUNTS[intent.plan_months as BillingPlanMonths],
     monthly_usd: 5,
     fx_snapshot: intent.fx_snapshot,
-    metadata: intent.metadata,
+    metadata,
   }, { onConflict: "school_id" });
+  if (subscriptionError) throw new Error(`Could not renew the billing subscription: ${subscriptionError.message}`);
 
-  await admin.from("credit_ledger").insert({
-    school_id: intent.school_id,
-    entry_type: "top_up",
-    amount_usd: intent.amount_usd,
-    balance_after_usd: balanceUsd,
-    remaining_days: remainingDays,
-    billing_currency: intent.billing_currency,
-    billing_amount: intent.billing_amount,
-    fx_rate_locked: intent.fx_rate_locked,
-    fx_snapshot: intent.fx_snapshot,
-    reference_type: "payment_intent",
-    reference_id: intent.id,
-    metadata: { provider, provider_intent_id: params.providerIntentId, reference: params.reference },
-  });
-  await admin.from("schools").update({ paid_until: paidUntil, status: "active" }).eq("id", intent.school_id);
-  await admin.from("payment_intents").update({
-    status: "paid",
-    provider_intent_id: params.providerIntentId ?? intent.provider_intent_id,
-    paid_at: new Date().toISOString(),
-  }).eq("id", intent.id);
-  await admin.from("school_payments").insert({
-    school_id: intent.school_id,
-    payment_date: periodStart.toISOString().slice(0, 10),
-    amount: intent.billing_amount,
-    method: provider === "flutterwave" ? "Flutterwave MoMo" : "Stripe Card",
-    reference: params.reference,
-    period_covered: `${intent.plan_months} month plan`,
-    billing_currency: intent.billing_currency,
-    fx_rate_locked: intent.fx_rate_locked,
-    amount_usd: intent.amount_usd,
-    checkout_snapshot: intent.fx_snapshot,
-    gateway: provider,
-    intent_id: intent.id,
-  });
+  const { data: existingPayment, error: paymentLookupError } = await admin
+    .from("school_payments")
+    .select("id")
+    .eq("school_id", intent.school_id)
+    .eq("intent_id", intent.id)
+    .maybeSingle();
+  if (paymentLookupError) throw new Error(`Could not verify the payment receipt: ${paymentLookupError.message}`);
+  if (!existingPayment) {
+    const selectedMethod = metadata["payment_method"];
+    const method = selectedMethod === "flutterwave_card"
+      ? "Flutterwave Card"
+      : selectedMethod === "flutterwave_mobile_money" || provider === "flutterwave"
+        ? "Flutterwave MoMo"
+        : "Stripe Card";
+    const { error: receiptError } = await admin.from("school_payments").insert({
+      school_id: intent.school_id,
+      payment_date: periodStart.toISOString().slice(0, 10),
+      amount: intent.billing_amount,
+      method,
+      reference: params.reference,
+      period_covered: `${intent.plan_months} month plan`,
+      billing_currency: intent.billing_currency,
+      fx_rate_locked: intent.fx_rate_locked,
+      amount_usd: intent.amount_usd,
+      checkout_snapshot: intent.fx_snapshot,
+      gateway: provider,
+      intent_id: intent.id,
+    });
+    if (receiptError) throw new Error(`Could not save the payment receipt: ${receiptError.message}`);
+  }
+  const { data: updatedSchool, error: schoolUpdateError } = await admin
+    .from("schools")
+    .update({ paid_until: paidUntil, status: "active" })
+    .eq("id", intent.school_id)
+    .select("id")
+    .maybeSingle();
+  if (schoolUpdateError) throw new Error(`Payment is confirmed, but school access could not be renewed: ${schoolUpdateError.message}`);
+  if (!updatedSchool) throw new Error("Payment is confirmed, but no school access record was updated.");
+  const { data: updatedIntent, error: intentUpdateError } = await admin
+    .from("payment_intents")
+    .update({
+      status: "paid",
+      provider_intent_id: params.providerIntentId ?? intent.provider_intent_id,
+      paid_at: new Date().toISOString(),
+    })
+    .eq("id", intent.id)
+    .select("id")
+    .maybeSingle();
+  if (intentUpdateError) throw new Error(`School access is renewed, but payment status could not be finalized: ${intentUpdateError.message}`);
+  if (!updatedIntent) throw new Error("School access is renewed, but no payment intent was finalized.");
   return { alreadyPaid: false, intent, paidUntil, balanceUsd };
 }
 

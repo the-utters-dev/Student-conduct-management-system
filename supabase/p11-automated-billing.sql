@@ -18,7 +18,7 @@ EXCEPTION WHEN undefined_object THEN NULL;
 END $$;
 ALTER TABLE public.school_payments
   ADD CONSTRAINT school_payments_method_check
-  CHECK (method IN ('MTN MoMo','Airtel Money','Bank','Cash','Flutterwave MoMo','Stripe Card'));
+  CHECK (method IN ('MTN MoMo','Airtel Money','Bank','Cash','Flutterwave MoMo','Flutterwave Card','Stripe Card'));
 
 CREATE TABLE IF NOT EXISTS public.billing_subscriptions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
